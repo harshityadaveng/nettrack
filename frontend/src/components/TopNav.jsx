@@ -9,7 +9,7 @@ const TABS = [
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
-export default function TopNav({ activeTab, onSelectTab, online, latencyMs, backendError }) {
+export default function TopNav({ activeTab, onSelectTab, online, latencyMs, backendError, updateInfo }) {
   return (
     <div className="topnav-wrap">
       <header className="topnav">
@@ -44,6 +44,17 @@ export default function TopNav({ activeTab, onSelectTab, online, latencyMs, back
         </nav>
 
         <div className="nav-status">
+          {updateInfo?.update_available && updateInfo?.latest_version && (
+            <button
+              type="button"
+              className="badge blue"
+              style={{ cursor: "pointer" }}
+              onClick={() => onSelectTab("settings")}
+              title="A new version of NetTrack is ready to install"
+            >
+              Update v{updateInfo.latest_version}
+            </button>
+          )}
           {backendError ? (
             <span className="badge danger">
               <span className="dot offline" />

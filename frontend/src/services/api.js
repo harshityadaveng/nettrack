@@ -57,5 +57,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ scope }),
     }),
+  updateStatus: () => request("/api/update/status"),
+  checkUpdate: (force = false) => request(`/api/update/check?force=${force ? "true" : "false"}`),
+  downloadUpdate: () => request("/api/update/download", { method: "POST" }),
+  installUpdate: () => request("/api/update/install", { method: "POST" }),
   exportCsvUrl: (scope = "usage", days = 30) => `/api/export/csv?scope=${encodeURIComponent(scope)}&days=${days}`,
 };

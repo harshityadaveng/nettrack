@@ -80,12 +80,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "v1.0.2"
+          $tag = "v1.0.3"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag dist/NetTrack-Setup.exe dist/NetTrack.exe --clobber
           } else {
             gh release create $tag dist/NetTrack-Setup.exe dist/NetTrack.exe `
-              --title "NetTrack v1.0.2 — New Premium Logo & Taskbar Icon" `
-              --notes 'Adds the new NetTrack squircle icon across Windows taskbar, app window favicon, web manifest, system tray (plus paused variant), desktop shortcuts, and installer. Also isolates the app window profile so Windows never shows the generic globe icon.'
+              --title "NetTrack v1.0.3 — Built-in Auto-Updater & New Logo" `
+              --notes 'Adds built-in in-app and system-tray auto-updates powered by GitHub Releases (with SHA-256 verification and silent Inno Setup upgrade + auto-restart preserving your database). Includes the new NetTrack squircle icon and silent background execution fix.'
           }

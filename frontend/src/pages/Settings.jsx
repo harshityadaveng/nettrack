@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Bell, Check, Trash2 } from "lucide-react";
 import { api } from "../services/api.js";
 import { formatBytes } from "../utils/format.js";
+import UpdateCard from "../components/UpdateCard.jsx";
 
 export default function Settings({ settings, onSettingsUpdated }) {
   const [form, setForm] = useState(settings || {});
@@ -218,6 +219,8 @@ export default function Settings({ settings, onSettingsUpdated }) {
         </form>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <UpdateCard unitMode={unitMode} />
+
           <section className="card">
             <div className="card-head">
               <div>

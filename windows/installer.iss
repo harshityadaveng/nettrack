@@ -2,7 +2,7 @@
 ; Compile with: iscc windows\installer.iss (after dist\NetTrack.exe is built)
 
 #define MyAppName "NetTrack"
-#define MyAppVersion "1.0.2"
+#define MyAppVersion "1.0.3"
 #define MyAppPublisher "NetTrack"
 #define MyAppExeName "NetTrack.exe"
 
@@ -49,6 +49,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: WizardSilent
 
 [UninstallDelete]
 Type: files; Name: "{localappdata}\NetTrack\nettrack.log"

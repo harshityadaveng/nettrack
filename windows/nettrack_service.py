@@ -253,6 +253,7 @@ def main() -> int:
 
             collector = backend_main.collector
             db = backend_main.db
+            app_updater = backend_main.updater
             stop_updater = threading.Event()
 
             # Dynamic summary state updated every 2 seconds for the tray tooltip & menu
@@ -260,6 +261,7 @@ def main() -> int:
                 "speed": "Speed: Starting…",
                 "today": "Today: —",
                 "month": "Month: —",
+                "update": "Check for Updates",
             }
 
             def refresh_summary() -> tuple[str, bool]:
@@ -270,6 +272,11 @@ def main() -> int:
                 ul = format_bytes_short(snap["speed"]["upload_bps"], unit)
                 today_s = format_bytes_short(snap["totals"]["today"]["total"], unit)
                 month_s = format_bytes_short(snap["totals"]["monthly"]["total"], unit)
+                up = app_updater.get_status()
+                if up.get("update_available") and up.get("latest_version"):
+                    live_text["update"] = f"Update Available (v{up['latest_version']})"
+                else:
+                    live_text["update"] = f"Check for Updates (v{up.get('current_version', '')})"
                 if paused:
                     live_text["speed"] = "Speed: Paused"
                     tooltip = f"NetTrack (Paused) | Today: {today_s} | Month: {month_s}"
@@ -283,6 +290,13 @@ def main() -> int:
 
             def on_open(icon, item):
                 open_dashboard_window()
+
+            def on_check_updates(icon, item):
+                open_dashboard_window(f"{DASHBOARD_URL}/#settings")
+                threading.Thread(
+                    target=lambda: app_updater.check_for_updates(force=True),
+                    daemon=True,
+                ).start()
 
             def on_toggle_pause(icon, item):
                 collector.set_paused(not collector.paused)
@@ -318,6 +332,7 @@ def main() -> int:
                     on_toggle_startup,
                     checked=lambda item: _is_startup_enabled(),
                 ),
+                pystray.MenuItem(lambda item: live_text["update"], on_check_updates),
                 pystray.MenuItem("Open Data Folder", on_open_data),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("Quit NetTrack", on_quit),
@@ -325,6 +340,7 @@ def main() -> int:
 
             init_tip, init_paused = refresh_summary()
             tray = pystray.Icon("NetTrack", create_tray_image(init_paused), init_tip, menu)
+            backend_main.set_shutdown_callback(lambda: (stop_updater.set(), tray.stop()))
 
             def updater_loop():
                 while not stop_updater.wait(2.0):

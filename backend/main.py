@@ -64,23 +64,50 @@ logging.basicConfig(
 )
 logger = logging.getLogger("nettrack.api")
 
+import threading
+from services.updater import AutoUpdater
+from version import APP_VERSION
+
 db = NetTrackDatabase(DB_PATH)
 collector = BackgroundCollector(db)
+
+_shutdown_callback = None
+
+
+def set_shutdown_callback(cb) -> None:
+    """Allow the Windows tray launcher to gracefully exit before silent update install."""
+    global _shutdown_callback
+    _shutdown_callback = cb
+
+
+def _request_graceful_exit() -> None:
+    if _shutdown_callback is not None:
+        _shutdown_callback()
+    else:
+        os._exit(0)
+
+
+updater = AutoUpdater(DATA_DIR, on_before_install=_request_graceful_exit)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     collector.start()
+    # Non-blocking background check 5s after startup
+    timer = threading.Timer(5.0, lambda: updater.check_for_updates(force=False))
+    timer.daemon = True
+    timer.start()
     try:
         yield
     finally:
+        timer.cancel()
         collector.stop()
         db.close()
 
 
 app = FastAPI(
     title="NetTrack API",
-    version="1.0.0",
+    version=APP_VERSION,
     description="Local Windows network data monitor REST API (localhost-only).",
     lifespan=lifespan,
 )
@@ -109,6 +136,7 @@ def _date_window(days: int) -> tuple[dt.date, dt.date]:
 def health() -> dict:
     return {
         "status": "ok",
+        "version": APP_VERSION,
         "db_path": str(DB_PATH),
         "log_path": str(LOG_PATH),
         "paused": collector.paused,
@@ -119,7 +147,16 @@ def health() -> dict:
 
 @app.get("/api/usage/live")
 def get_live_usage() -> dict:
-    return collector.get_live_snapshot()
+    snap = collector.get_live_snapshot()
+    up = updater.get_status()
+    snap["version"] = APP_VERSION
+    snap["update"] = {
+        "status": up["status"],
+        "update_available": up["update_available"],
+        "latest_version": up["latest_version"],
+        "percent": up["percent"],
+    }
+    return snap
 
 
 @app.get("/api/usage/hourly")
@@ -341,6 +378,26 @@ def export_csv(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@app.get("/api/update/status")
+def get_update_status() -> dict:
+    return updater.get_status()
+
+
+@app.get("/api/update/check")
+def check_update(force: bool = Query(default=False)) -> dict:
+    return updater.check_for_updates(force=force)
+
+
+@app.post("/api/update/download")
+def download_update() -> dict:
+    return updater.start_download()
+
+
+@app.post("/api/update/install")
+def install_update() -> dict:
+    return updater.install_downloaded_update()
 
 
 @app.post("/api/pause")

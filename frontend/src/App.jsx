@@ -9,7 +9,10 @@ import { api } from "./services/api.js";
 import { usePolling } from "./hooks/usePolling.js";
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState("overview");
+  const [activeTab, setActiveTab] = useState(() => {
+    const h = window.location.hash.replace("#", "").toLowerCase();
+    return ["overview", "usage", "apps", "network", "settings"].includes(h) ? h : "overview";
+  });
   const [live, setLive] = useState(null);
   const [settings, setSettings] = useState(null);
   const [backendError, setBackendError] = useState("");
@@ -50,6 +53,7 @@ export default function App() {
         online={Boolean(live?.online)}
         latencyMs={live?.latency_ms ?? null}
         backendError={backendError}
+        updateInfo={live?.update}
       />
 
       <main className="page-container">
