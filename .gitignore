@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# SQLite runtime data
+backend/data/*.db
+backend/data/*.db-wal
+backend/data/*.db-shm
+
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+
+# PyInstaller build output
+build/
+dist/
+*.log

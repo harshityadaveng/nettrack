@@ -1,0 +1,53 @@
+"""Pydantic models for NetTrack REST API validation and response contracts."""
+
+from __future__ import annotations
+
+from typing import Literal, Optional
+from pydantic import BaseModel, Field
+
+
+UnitMode = Literal["decimal", "binary"]
+AdapterType = Literal["wifi", "ethernet", "virtual", "loopback", "other"]
+AttributionMode = Literal["etw_measured", "connections_only", "unavailable"]
+
+
+class SettingsPayload(BaseModel):
+    daily_limit_gb: float = Field(default=5.0, ge=0, le=100_000)
+    monthly_limit_gb: float = Field(default=150.0, ge=0, le=1_000_000)
+    billing_cycle_day: int = Field(default=1, ge=1, le=28)
+    warning_pct: int = Field(default=80, ge=10, le=100)
+    notifications_enabled: bool = True
+    unit_mode: UnitMode = "decimal"
+    include_ethernet: bool = True
+    include_wifi: bool = True
+    excluded_adapters: list[str] = Field(default_factory=list)
+    poll_interval_ms: int = Field(default=1000, ge=500, le=10_000)
+    etw_enabled: bool = True
+    speedtest_enabled: bool = True
+
+
+class SettingsUpdate(BaseModel):
+    daily_limit_gb: Optional[float] = Field(default=None, ge=0, le=100_000)
+    monthly_limit_gb: Optional[float] = Field(default=None, ge=0, le=1_000_000)
+    billing_cycle_day: Optional[int] = Field(default=None, ge=1, le=28)
+    warning_pct: Optional[int] = Field(default=None, ge=10, le=100)
+    notifications_enabled: Optional[bool] = None
+    unit_mode: Optional[UnitMode] = None
+    include_ethernet: Optional[bool] = None
+    include_wifi: Optional[bool] = None
+    excluded_adapters: Optional[list[str]] = None
+    poll_interval_ms: Optional[int] = Field(default=None, ge=500, le=10_000)
+    etw_enabled: Optional[bool] = None
+    speedtest_enabled: Optional[bool] = None
+
+
+class ResetRequest(BaseModel):
+    scope: Literal["session", "alerts", "history"] = "session"
+
+
+class AckAlertRequest(BaseModel):
+    alert_id: int = Field(ge=1)
+
+
+class PauseRequest(BaseModel):
+    paused: bool

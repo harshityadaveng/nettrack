@@ -1,0 +1,383 @@
+"""NetTrack FastAPI Backend Server.
+
+Exposes a localhost-only REST API for real-time Wi-Fi and Ethernet monitoring,
+SQLite historical analytics, per-application ETW/IP-Helper tracking, data limit
+alerts, optional speed tests, and CSV export.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import os
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from database import DEFAULT_DB_PATH, NetTrackDatabase, compute_billing_cycle
+from models import AckAlertRequest, PauseRequest, ResetRequest, SettingsUpdate
+from services.collector import BackgroundCollector
+from services.exporter import build_apps_csv, build_usage_csv
+from services.speedtest_svc import run_speed_test
+
+
+def _resolve_data_dir() -> Path:
+    env_dir = os.environ.get("NETTRACK_DATA_DIR")
+    if env_dir:
+        return Path(env_dir)
+    # Packaged Windows app writes safely to %LOCALAPPDATA%\NetTrack instead of _MEIPASS/Program Files
+    if getattr(sys, "frozen", False) and os.name == "nt":
+        local_app_data = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(local_app_data) / "NetTrack"
+    return DEFAULT_DB_PATH.parent
+
+
+def _resolve_frontend_dist() -> Path:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled = Path(meipass) / "frontend" / "dist"
+        if bundled.is_dir():
+            return bundled
+    return Path(__file__).resolve().parent.parent / "frontend" / "dist"
+
+
+DATA_DIR = _resolve_data_dir()
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = Path(os.environ.get("NETTRACK_DB_PATH", str(DATA_DIR / "nettrack.db")))
+LOG_PATH = DATA_DIR / "nettrack.log"
+FRONTEND_DIST = _resolve_frontend_dist()
+
+_log_handlers: list[logging.Handler] = [logging.FileHandler(str(LOG_PATH), encoding="utf-8")]
+if sys.stderr is not None:
+    _log_handlers.append(logging.StreamHandler(sys.stderr))
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    handlers=_log_handlers,
+)
+logger = logging.getLogger("nettrack.api")
+
+db = NetTrackDatabase(DB_PATH)
+collector = BackgroundCollector(db)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    collector.start()
+    try:
+        yield
+    finally:
+        collector.stop()
+        db.close()
+
+
+app = FastAPI(
+    title="NetTrack API",
+    version="1.0.0",
+    description="Local Windows network data monitor REST API (localhost-only).",
+    lifespan=lifespan,
+)
+
+# Restrict CORS strictly to local development / packaged localhost origins
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+    ],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
+)
+
+
+def _date_window(days: int) -> tuple[dt.date, dt.date]:
+    today = dt.date.today()
+    return today - dt.timedelta(days=max(1, days) - 1), today
+
+
+@app.get("/api/health")
+def health() -> dict:
+    return {
+        "status": "ok",
+        "db_path": str(DB_PATH),
+        "log_path": str(LOG_PATH),
+        "paused": collector.paused,
+        "uptime_seconds": int((dt.datetime.now() - collector.started_at).total_seconds()),
+        "app_monitor_mode": collector.apps.mode,
+    }
+
+
+@app.get("/api/usage/live")
+def get_live_usage() -> dict:
+    return collector.get_live_snapshot()
+
+
+@app.get("/api/usage/hourly")
+def get_hourly_usage(date: str | None = Query(default=None, description="YYYY-MM-DD")) -> dict:
+    try:
+        target = dt.date.fromisoformat(date) if date else dt.date.today()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
+    settings = db.get_settings()
+    series = db.get_hourly_series(
+        target,
+        collector.allowed_types(settings),
+        settings.get("excluded_adapters") or [],
+    )
+    rx = sum(r["rx"] for r in series)
+    tx = sum(r["tx"] for r in series)
+    return {"period": "hourly", "date": target.isoformat(), "series": series, "summary": {"rx": rx, "tx": tx, "total": rx + tx}}
+
+
+@app.get("/api/usage/daily")
+def get_daily_usage(days: int = Query(default=14, ge=1, le=365)) -> dict:
+    start, end = _date_window(days)
+    settings = db.get_settings()
+    series = db.get_daily_series(
+        start,
+        end,
+        collector.allowed_types(settings),
+        settings.get("excluded_adapters") or [],
+    )
+    rx = sum(r["rx"] for r in series)
+    tx = sum(r["tx"] for r in series)
+    return {
+        "period": "daily",
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "series": series,
+        "summary": {"rx": rx, "tx": tx, "total": rx + tx},
+    }
+
+
+@app.get("/api/usage/weekly")
+def get_weekly_usage(weeks: int = Query(default=8, ge=1, le=52)) -> dict:
+    settings = db.get_settings()
+    allowed = collector.allowed_types(settings)
+    excluded = settings.get("excluded_adapters") or []
+    today = dt.date.today()
+    # Align weeks Monday-Sunday
+    current_monday = today - dt.timedelta(days=today.weekday())
+    series = []
+    for i in range(weeks - 1, -1, -1):
+        wk_start = current_monday - dt.timedelta(weeks=i)
+        wk_end = min(today, wk_start + dt.timedelta(days=6))
+        tot = db.get_totals_between(f"{wk_start.isoformat()} 00:00", f"{wk_end.isoformat()} 23:59", allowed, excluded)
+        series.append(
+            {
+                "key": f"{wk_start.isoformat()}",
+                "label": f"{wk_start.strftime('%b %d')}",
+                "start": wk_start.isoformat(),
+                "end": wk_end.isoformat(),
+                "rx": tot["rx"],
+                "tx": tot["tx"],
+                "total": tot["total"],
+            }
+        )
+    rx = sum(r["rx"] for r in series)
+    tx = sum(r["tx"] for r in series)
+    return {"period": "weekly", "series": series, "summary": {"rx": rx, "tx": tx, "total": rx + tx}}
+
+
+@app.get("/api/usage/monthly")
+def get_monthly_usage(months: int = Query(default=12, ge=1, le=36)) -> dict:
+    settings = db.get_settings()
+    series = db.get_monthly_series(
+        months,
+        collector.allowed_types(settings),
+        settings.get("excluded_adapters") or [],
+    )
+    rx = sum(r["rx"] for r in series)
+    tx = sum(r["tx"] for r in series)
+    return {"period": "monthly", "series": series, "summary": {"rx": rx, "tx": tx, "total": rx + tx}}
+
+
+@app.get("/api/network/adapters")
+def get_network_adapters() -> dict:
+    today = dt.date.today()
+    settings = db.get_settings()
+    cycle = compute_billing_cycle(today, int(settings.get("billing_cycle_day", 1)))
+    today_hist = db.get_adapter_history_totals(f"{today.isoformat()} 00:00", f"{today.isoformat()} 23:59")
+    cycle_hist = db.get_adapter_history_totals(f"{cycle['start']} 00:00", f"{cycle['end']} 23:59")
+    excluded = set(settings.get("excluded_adapters") or [])
+
+    enriched = []
+    for ad in collector.net.latest_adapters:
+        name = ad["name"]
+        enriched.append(
+            {
+                **ad,
+                "included": (
+                    not ad["is_virtual"]
+                    and name not in excluded
+                    and (
+                        (ad["type"] == "wifi" and settings.get("include_wifi", True))
+                        or (ad["type"] == "ethernet" and settings.get("include_ethernet", True))
+                    )
+                ),
+                "excluded_manually": name in excluded,
+                "today": today_hist.get(name, {"rx": 0, "tx": 0, "total": 0}),
+                "monthly": cycle_hist.get(name, {"rx": 0, "tx": 0, "total": 0}),
+            }
+        )
+    return {
+        "online": collector.online,
+        "latency_ms": collector.latency_ms,
+        "adapters": enriched,
+        "cycle": cycle,
+    }
+
+
+@app.get("/api/apps")
+def get_active_apps() -> dict:
+    return {
+        "monitor": collector.apps.get_status_info(),
+        "apps": collector.apps.active_apps,
+    }
+
+
+@app.get("/api/apps/usage")
+def get_apps_usage(
+    range: Literal["today", "7d", "30d"] = Query(default="today"),
+) -> dict:
+    today = dt.date.today()
+    if range == "7d":
+        start = today - dt.timedelta(days=6)
+    elif range == "30d":
+        start = today - dt.timedelta(days=29)
+    else:
+        start = today
+
+    settings = db.get_settings()
+    allowed = collector.allowed_types(settings)
+    excluded = settings.get("excluded_adapters") or []
+
+    iface_total = db.get_totals_between(f"{start.isoformat()} 00:00", f"{today.isoformat()} 23:59", allowed, excluded)
+    measured_rows = db.get_app_usage(start.isoformat(), today.isoformat())
+    measured_total = sum(r["total_bytes"] for r in measured_rows)
+    unattributed_bytes = max(0, iface_total["total"] - measured_total)
+
+    # Calculate reliable percentages against interface total only for measured rows
+    for row in measured_rows:
+        row["percent_of_total"] = (
+            round((row["total_bytes"] / iface_total["total"]) * 100.0, 2)
+            if iface_total["total"] > 0
+            else None
+        )
+
+    return {
+        "range": range,
+        "start": start.isoformat(),
+        "end": today.isoformat(),
+        "monitor": collector.apps.get_status_info(),
+        "interface_total_bytes": iface_total["total"],
+        "measured_total_bytes": measured_total,
+        "unattributed_bytes": unattributed_bytes,
+        "measured_apps": measured_rows,
+        "active_connections": collector.apps.active_apps,
+    }
+
+
+@app.get("/api/settings")
+def get_settings() -> dict:
+    return db.get_settings()
+
+
+@app.post("/api/settings")
+def update_settings(patch: SettingsUpdate) -> dict:
+    data = patch.model_dump(exclude_none=True)
+    updated = db.update_settings(data)
+    return {"settings": updated, "live": collector.get_live_snapshot()}
+
+
+@app.get("/api/alerts")
+def get_alerts(limit: int = Query(default=25, ge=1, le=200)) -> dict:
+    return {"alerts": db.get_alerts(limit=limit)}
+
+
+@app.post("/api/alerts/ack")
+def ack_alert(payload: AckAlertRequest) -> dict:
+    ok = db.acknowledge_alert(payload.alert_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Alert not found.")
+    return {"ok": True}
+
+
+@app.post("/api/speedtest")
+def trigger_speedtest() -> dict:
+    settings = db.get_settings()
+    if not settings.get("speedtest_enabled", True):
+        raise HTTPException(status_code=403, detail="External speed test is disabled in settings.")
+    return run_speed_test()
+
+
+@app.get("/api/export/csv")
+def export_csv(
+    scope: Literal["usage", "apps"] = Query(default="usage"),
+    days: int = Query(default=30, ge=1, le=365),
+) -> Response:
+    today = dt.date.today()
+    start = today - dt.timedelta(days=days - 1)
+    if scope == "apps":
+        rows = db.get_app_usage(start.isoformat(), today.isoformat())
+        csv_text = build_apps_csv(rows)
+        filename = f"nettrack-apps-{today.isoformat()}.csv"
+    else:
+        rows = db.export_rows(f"{start.isoformat()} 00:00", f"{today.isoformat()} 23:59")
+        csv_text = build_usage_csv(rows)
+        filename = f"nettrack-usage-{today.isoformat()}.csv"
+    return Response(
+        content=csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/pause")
+def set_paused(payload: PauseRequest) -> dict:
+    collector.set_paused(payload.paused)
+    return {"ok": True, "paused": collector.paused, "live": collector.get_live_snapshot()}
+
+
+@app.post("/api/reset")
+def reset_data(payload: ResetRequest) -> dict:
+    if payload.scope == "session":
+        collector.reset_session()
+    elif payload.scope == "alerts":
+        db.clear_alerts()
+    elif payload.scope == "history":
+        db.clear_history()
+        collector.reset_session()
+    return {"ok": True, "live": collector.get_live_snapshot()}
+
+
+# Serve built React dashboard when packaged/built (production single-process mode)
+if FRONTEND_DIST.is_dir():
+    assets_dir = FRONTEND_DIST / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str):
+        candidate = (FRONTEND_DIST / full_path).resolve()
+        if full_path and str(candidate).startswith(str(FRONTEND_DIST.resolve())) and candidate.is_file():
+            return FileResponse(str(candidate))
+        return FileResponse(str(FRONTEND_DIST / "index.html"))
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    host = os.environ.get("NETTRACK_HOST", "127.0.0.1")
+    port = int(os.environ.get("NETTRACK_PORT", "8000"))
+    uvicorn.run("main:app", host=host, port=port, reload=False)

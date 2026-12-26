@@ -1,0 +1,85 @@
+"""Data limit alert evaluation and optional Windows toast notifications."""
+
+from __future__ import annotations
+
+import logging
+import platform
+import subprocess
+from typing import Any
+
+from database import NetTrackDatabase
+
+logger = logging.getLogger("nettrack.alerts")
+
+MILESTONES = (50, 75, 90, 100)
+
+
+def _format_gb(num_bytes: int, unit_mode: str = "decimal") -> str:
+    div = 1024**3 if unit_mode == "binary" else 1000**3
+    suffix = "GiB" if unit_mode == "binary" else "GB"
+    return f"{num_bytes / div:.2f} {suffix}"
+
+
+def send_windows_toast(title: str, message: str) -> None:
+    """Best-effort native Windows 10/11 toast notification without blocking."""
+    if platform.system().lower() != "windows":
+        return
+    safe_title = title.replace("'", "''")
+    safe_msg = message.replace("'", "''")
+    script = (
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null;"
+        "$xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent("
+        "[Windows.UI.Notifications.ToastTemplateType]::ToastText02);"
+        "$nodes = $xml.GetElementsByTagName('text');"
+        f"$nodes.Item(0).AppendChild($xml.CreateTextNode('{safe_title}')) > $null;"
+        f"$nodes.Item(1).AppendChild($xml.CreateTextNode('{safe_msg}')) > $null;"
+        "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml);"
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('NetTrack').Show($toast);"
+    )
+    try:
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as exc:
+        logger.debug("Toast notification skipped: %s", exc)
+
+
+def evaluate_alerts(
+    db: NetTrackDatabase,
+    settings: dict[str, Any],
+    daily_used: int,
+    daily_key: str,
+    monthly_used: int,
+    monthly_key: str,
+) -> list[dict[str, Any]]:
+    """Check 50%, 75%, 90%, and 100% thresholds for daily and monthly limits."""
+    unit_mode = settings.get("unit_mode", "decimal")
+    div = 1024**3 if unit_mode == "binary" else 1000**3
+    notify = bool(settings.get("notifications_enabled", True))
+    triggered: list[dict[str, Any]] = []
+
+    checks = [
+        ("daily", daily_key, daily_used, int(float(settings.get("daily_limit_gb", 0)) * div)),
+        ("monthly", monthly_key, monthly_used, int(float(settings.get("monthly_limit_gb", 0)) * div)),
+    ]
+
+    for period_type, period_key, used, limit_bytes in checks:
+        if limit_bytes <= 0:
+            continue
+        pct = (used / limit_bytes) * 100.0
+        for milestone in MILESTONES:
+            if pct >= milestone:
+                msg = (
+                    f"{period_type.capitalize()} usage reached {milestone}% "
+                    f"({_format_gb(used, unit_mode)} of {_format_gb(limit_bytes, unit_mode)}). "
+                    "Monitoring continues (traffic is not blocked)."
+                )
+                row = db.record_alert_if_new(period_type, period_key, milestone, used, limit_bytes, msg)
+                if row:
+                    triggered.append(row)
+                    if notify:
+                        send_windows_toast(f"NetTrack — {period_type.capitalize()} Data Alert ({milestone}%)", msg)
+
+    return triggered

@@ -1,0 +1,10 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.7.0
+psutil>=6.0.0
+# Optional Windows desktop & packaging dependencies (install on Windows):
+# pystray>=0.19.5      # System tray icon with live usage menu
+# Pillow>=10.0.0       # Tray icon rendering
+# pywebview>=5.1       # Optional native desktop window (Edge WebView2)
+# pywintrace>=0.3.0    # Exact ETW per-application byte decoding (Admin / Perf Log Users)
+# pyinstaller>=6.10.0  # Packages dist\NetTrack.exe
