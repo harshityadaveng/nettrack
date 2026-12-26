@@ -2,7 +2,7 @@
 ; Compile with: iscc windows\installer.iss (after dist\NetTrack.exe is built)
 
 #define MyAppName "NetTrack"
-#define MyAppVersion "1.0.4"
+#define MyAppVersion "1.0.5"
 #define MyAppPublisher "NetTrack"
 #define MyAppExeName "NetTrack.exe"
 #define MyAppIconName "NetTrack-icon-v104.ico"

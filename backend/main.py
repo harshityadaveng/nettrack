@@ -15,16 +15,17 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
+import json
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from database import DEFAULT_DB_PATH, NetTrackDatabase, compute_billing_cycle
 from models import AckAlertRequest, PauseRequest, ResetRequest, SettingsUpdate
 from services.collector import BackgroundCollector
 from services.exporter import build_apps_csv, build_usage_csv
-from services.speedtest_svc import run_speed_test
+from services.speedtest_svc import run_speed_test, stream_speed_test
 
 
 def _resolve_data_dir() -> Path:
@@ -356,6 +357,27 @@ def trigger_speedtest() -> dict:
     if not settings.get("speedtest_enabled", True):
         raise HTTPException(status_code=403, detail="External speed test is disabled in settings.")
     return run_speed_test()
+
+
+@app.get("/api/speedtest/stream")
+def stream_speedtest() -> StreamingResponse:
+    settings = db.get_settings()
+    if not settings.get("speedtest_enabled", True):
+        raise HTTPException(status_code=403, detail="External speed test is disabled in settings.")
+
+    def event_gen():
+        for ev in stream_speed_test():
+            yield f"data: {json.dumps(ev)}\n\n"
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-store",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.get("/api/export/csv")

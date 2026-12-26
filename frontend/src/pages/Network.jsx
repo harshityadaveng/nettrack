@@ -1,16 +1,34 @@
-import React, { useCallback, useState } from "react";
-import { Cable, Gauge, RefreshCw, Wifi } from "lucide-react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, Cable, Gauge, RefreshCw, Square, Wifi } from "lucide-react";
+import SpeedometerGauge from "../charts/SpeedometerGauge.jsx";
 import { api } from "../services/api.js";
 import { usePolling } from "../hooks/usePolling.js";
 import { formatBytes, formatSpeed } from "../utils/format.js";
+
+const LAST_TEST_KEY = "nettrack_last_speedtest_v1";
+
+function loadLastTest() {
+  try {
+    const raw = localStorage.getItem(LAST_TEST_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
 
 export default function Network({ settings, onSettingsUpdated }) {
   const unitMode = settings?.unit_mode || "decimal";
   const [data, setData] = useState({ adapters: [], online: false, latency_ms: null });
   const [showVirtual, setShowVirtual] = useState(false);
-  const [speedResult, setSpeedResult] = useState(null);
-  const [testing, setTesting] = useState(false);
   const [error, setError] = useState("");
+
+  // Live streaming speed test state
+  const [testing, setTesting] = useState(false);
+  const [phase, setPhase] = useState("idle");
+  const [liveMbps, setLiveMbps] = useState(0);
+  const [progress, setProgress] = useState(0);
+  const [speedResult, setSpeedResult] = useState(() => loadLastTest());
+  const sourceRef = useRef(null);
 
   const loadAdapters = useCallback(async () => {
     try {
@@ -23,6 +41,15 @@ export default function Network({ settings, onSettingsUpdated }) {
   }, []);
 
   usePolling(loadAdapters, 2500, true);
+
+  useEffect(() => {
+    return () => {
+      if (sourceRef.current) {
+        sourceRef.current.close();
+        sourceRef.current = null;
+      }
+    };
+  }, []);
 
   const toggleAdapterExclusion = async (name, currentlyExcluded) => {
     const existing = new Set(settings?.excluded_adapters || []);
@@ -37,22 +64,109 @@ export default function Network({ settings, onSettingsUpdated }) {
     }
   };
 
-  const handleSpeedTest = async () => {
-    setTesting(true);
-    setSpeedResult(null);
-    setError("");
-    try {
-      const res = await api.runSpeedTest();
-      setSpeedResult(res);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setTesting(false);
+  const stopSpeedTest = () => {
+    if (sourceRef.current) {
+      sourceRef.current.close();
+      sourceRef.current = null;
     }
+    setTesting(false);
+    setLiveMbps(0);
+    setProgress(0);
+    setPhase("idle");
+  };
+
+  const handleSpeedTest = () => {
+    if (sourceRef.current) {
+      sourceRef.current.close();
+      sourceRef.current = null;
+    }
+    setTesting(true);
+    setPhase("latency");
+    setLiveMbps(0);
+    setProgress(4);
+    setError("");
+    setSpeedResult({
+      latency_ms: null,
+      jitter_ms: null,
+      download_mbps: null,
+      upload_mbps: null,
+      bytes_transferred: 0,
+      error: null,
+    });
+
+    const es = new EventSource("/api/speedtest/stream");
+    sourceRef.current = es;
+
+    es.onmessage = (event) => {
+      let ev;
+      try {
+        ev = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      setPhase(ev.phase || "idle");
+      setProgress(Number(ev.progress) || 0);
+      setLiveMbps(Number(ev.current_mbps) || 0);
+
+      setSpeedResult((prev) => ({
+        ...(prev || {}),
+        provider: ev.provider ?? prev?.provider,
+        latency_ms: ev.latency_ms ?? prev?.latency_ms ?? null,
+        jitter_ms: ev.jitter_ms ?? prev?.jitter_ms ?? null,
+        download_mbps: ev.download_mbps ?? prev?.download_mbps ?? null,
+        upload_mbps: ev.upload_mbps ?? prev?.upload_mbps ?? null,
+        bytes_transferred: ev.bytes_transferred ?? prev?.bytes_transferred ?? 0,
+        duration_seconds: ev.duration_seconds ?? prev?.duration_seconds ?? 0,
+        completed_at: ev.completed_at ?? prev?.completed_at ?? null,
+        error: ev.error || null,
+      }));
+
+      if (ev.phase === "done") {
+        setTesting(false);
+        setLiveMbps(ev.download_mbps || 0);
+        try {
+          localStorage.setItem(
+            LAST_TEST_KEY,
+            JSON.stringify({
+              provider: ev.provider,
+              latency_ms: ev.latency_ms,
+              jitter_ms: ev.jitter_ms,
+              download_mbps: ev.download_mbps,
+              upload_mbps: ev.upload_mbps,
+              bytes_transferred: ev.bytes_transferred,
+              duration_seconds: ev.duration_seconds,
+              completed_at: ev.completed_at,
+              error: null,
+            })
+          );
+        } catch {
+          // ignore storage quota errors
+        }
+        es.close();
+        sourceRef.current = null;
+      } else if (ev.phase === "error") {
+        setTesting(false);
+        setLiveMbps(0);
+        es.close();
+        sourceRef.current = null;
+      }
+    };
+
+    es.onerror = () => {
+      if (sourceRef.current) {
+        sourceRef.current.close();
+        sourceRef.current = null;
+      }
+      setTesting(false);
+      setPhase("error");
+      setLiveMbps(0);
+      setError("Speed test stream interrupted. Check that NetTrack backend is running and online.");
+    };
   };
 
   const visible = (data.adapters || []).filter((a) => showVirtual || !a.is_virtual);
   const hiddenCount = (data.adapters || []).filter((a) => a.is_virtual).length;
+  const gaugeMbps = testing ? liveMbps : Number(speedResult?.download_mbps || 0);
 
   return (
     <>
@@ -75,51 +189,96 @@ export default function Network({ settings, onSettingsUpdated }) {
 
       {error && <div className="notice-banner danger">{error}</div>}
 
-      {/* Optional Speed Test card */}
+      {/* Live Speedometer Speed Test card */}
       <section className="card">
-        <div className="card-head" style={{ marginBottom: speedResult ? 16 : 0 }}>
+        <div className="card-head">
           <div>
-            <h2 className="card-title">Internet speed test (optional)</h2>
+            <h2 className="card-title">Internet speed test</h2>
             <p className="card-sub">
-              Uses Cloudflare public test endpoints (~7 MB transferred per test). Only runs when you click Start.
+              Live speedometer via Cloudflare public endpoints (~14 MB per test). Runs only when you click Start.
             </p>
           </div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={testing || settings?.speedtest_enabled === false}
-            onClick={handleSpeedTest}
-          >
-            <Gauge size={15} /> {testing ? "Testing…" : "Run speed test"}
-          </button>
+          <div style={{ display: "flex", gap: 8 }}>
+            {testing ? (
+              <button type="button" className="btn btn-danger" onClick={stopSpeedTest}>
+                <Square size={13} /> Stop
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={settings?.speedtest_enabled === false}
+                onClick={handleSpeedTest}
+              >
+                <Gauge size={15} /> {speedResult?.download_mbps != null ? "Test again" : "Start speed test"}
+              </button>
+            )}
+          </div>
         </div>
 
-        {speedResult && (
-          speedResult.error ? (
-            <div className="notice-banner warn">{speedResult.error}</div>
-          ) : (
-            <div className="kpi-grid-3">
-              <div className="card-subtle">
-                <div className="kv-label" style={{ fontSize: 12 }}>Download</div>
-                <div className="stat-value" style={{ fontSize: 22, marginTop: 4 }}>
-                  {speedResult.download_mbps} Mbps
+        <div className="speedtest-layout">
+          <SpeedometerGauge mbps={gaugeMbps} phase={phase} progress={progress} />
+
+          <div className="speedtest-stats-col">
+            <div className="speedtest-metric-grid">
+              <div className={`card-subtle speedtest-tile ${phase === "download" ? "active" : ""}`}>
+                <div className="speedtest-tile-label">
+                  <ArrowDown size={13} style={{ color: "#4169E1" }} /> Download
+                </div>
+                <div className="speedtest-tile-val">
+                  {speedResult?.download_mbps != null ? `${speedResult.download_mbps}` : "—"}
+                  <span className="speedtest-tile-unit"> Mbps</span>
                 </div>
               </div>
-              <div className="card-subtle">
-                <div className="kv-label" style={{ fontSize: 12 }}>Upload</div>
-                <div className="stat-value" style={{ fontSize: 22, marginTop: 4 }}>
-                  {speedResult.upload_mbps} Mbps
+
+              <div className={`card-subtle speedtest-tile ${phase === "upload" ? "active-ul" : ""}`}>
+                <div className="speedtest-tile-label">
+                  <ArrowUp size={13} style={{ color: "#7EA6F6" }} /> Upload
+                </div>
+                <div className="speedtest-tile-val">
+                  {speedResult?.upload_mbps != null ? `${speedResult.upload_mbps}` : "—"}
+                  <span className="speedtest-tile-unit"> Mbps</span>
                 </div>
               </div>
-              <div className="card-subtle">
-                <div className="kv-label" style={{ fontSize: 12 }}>Latency</div>
-                <div className="stat-value" style={{ fontSize: 22, marginTop: 4 }}>
-                  {speedResult.latency_ms} ms
+
+              <div className={`card-subtle speedtest-tile ${phase === "latency" ? "active" : ""}`}>
+                <div className="speedtest-tile-label">Ping</div>
+                <div className="speedtest-tile-val">
+                  {speedResult?.latency_ms != null ? `${speedResult.latency_ms}` : "—"}
+                  <span className="speedtest-tile-unit"> ms</span>
+                </div>
+              </div>
+
+              <div className="card-subtle speedtest-tile">
+                <div className="speedtest-tile-label">Jitter</div>
+                <div className="speedtest-tile-val">
+                  {speedResult?.jitter_ms != null ? `${speedResult.jitter_ms}` : "—"}
+                  <span className="speedtest-tile-unit"> ms</span>
                 </div>
               </div>
             </div>
-          )
-        )}
+
+            {speedResult?.error ? (
+              <div className="notice-banner warn">{speedResult.error}</div>
+            ) : (
+              <div className="speedtest-meta">
+                <span>
+                  Server: <span className="mono">{speedResult?.provider || "speed.cloudflare.com"}</span>
+                </span>
+                {speedResult?.bytes_transferred > 0 && (
+                  <span>
+                    Test data: <span className="mono">{formatBytes(speedResult.bytes_transferred, unitMode, 1)}</span>
+                  </span>
+                )}
+                {speedResult?.completed_at && (
+                  <span>
+                    Last run: {new Date(speedResult.completed_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
       </section>
 
       <section className="card">
