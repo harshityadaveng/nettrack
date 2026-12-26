@@ -132,6 +132,8 @@ def _set_startup_enabled(enable: bool) -> bool:
 def open_dashboard_window(url: str = DASHBOARD_URL) -> None:
     """Open NetTrack in a sleek standalone Edge/Chrome app window (fallback: browser)."""
     if os.name == "nt":
+        local_app_data = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        app_profile = Path(local_app_data) / "NetTrack" / "AppProfile"
         candidates = [
             Path(os.environ.get("PROGRAMFILES(X86)", "")) / "Microsoft/Edge/Application/msedge.exe",
             Path(os.environ.get("PROGRAMFILES", "")) / "Microsoft/Edge/Application/msedge.exe",
@@ -142,7 +144,14 @@ def open_dashboard_window(url: str = DASHBOARD_URL) -> None:
             if exe.is_file():
                 try:
                     subprocess.Popen(
-                        [str(exe), f"--app={url}", "--window-size=1240,800"],
+                        [
+                            str(exe),
+                            f"--app={url}",
+                            "--window-size=1240,800",
+                            f"--user-data-dir={app_profile}",
+                            "--no-first-run",
+                            "--no-default-browser-check",
+                        ],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )
@@ -167,11 +176,11 @@ def open_data_folder(data_dir: Path) -> None:
 def create_tray_image(paused: bool = False):
     from PIL import Image, ImageDraw
 
-    # Use crisp bundled icon when available and active
-    ico_path = ROOT_DIR / "windows" / "NetTrack.ico"
-    if not paused and ico_path.is_file():
+    ico_name = "NetTrack-Paused.ico" if paused else "NetTrack.ico"
+    ico_path = ROOT_DIR / "windows" / ico_name
+    if ico_path.is_file():
         try:
-            return Image.open(ico_path).resize((64, 64))
+            return Image.open(ico_path).resize((64, 64), Image.Resampling.LANCZOS)
         except Exception:
             pass
 

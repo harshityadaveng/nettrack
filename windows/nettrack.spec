@@ -7,12 +7,15 @@ repo_root = Path(SPECPATH).parent
 backend_dir = repo_root / "backend"
 frontend_dist = repo_root / "frontend" / "dist"
 icon_file = repo_root / "windows" / "NetTrack.ico"
+paused_icon_file = repo_root / "windows" / "NetTrack-Paused.ico"
 
 datas = []
 if frontend_dist.exists():
     datas.append((str(frontend_dist), "frontend/dist"))
 if icon_file.exists():
     datas.append((str(icon_file), "windows"))
+if paused_icon_file.exists():
+    datas.append((str(paused_icon_file), "windows"))
 
 a = Analysis(
     [str(repo_root / "windows" / "nettrack_service.py")],

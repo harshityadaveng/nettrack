@@ -1,5 +1,5 @@
 import React from "react";
-import { Activity, BarChart3, AppWindow, Network, Settings, Wifi } from "lucide-react";
+import { Activity, BarChart3, AppWindow, Network, Settings } from "lucide-react";
 
 const TABS = [
   { id: "overview", label: "Overview", icon: Activity },
@@ -14,9 +14,13 @@ export default function TopNav({ activeTab, onSelectTab, online, latencyMs, back
     <div className="topnav-wrap">
       <header className="topnav">
         <div className="brand">
-          <div className="brand-icon" aria-hidden="true">
-            <Wifi size={18} strokeWidth={2.2} />
-          </div>
+          <img
+            src="/favicon-64x64.png?v=2"
+            alt="NetTrack"
+            width={34}
+            height={34}
+            style={{ borderRadius: 9, display: "block", flexShrink: 0 }}
+          />
           <span className="brand-name">NetTrack</span>
         </div>
 

@@ -80,12 +80,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "v1.0.1"
+          $tag = "v1.0.2"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag dist/NetTrack-Setup.exe dist/NetTrack.exe --clobber
           } else {
             gh release create $tag dist/NetTrack-Setup.exe dist/NetTrack.exe `
-              --title "NetTrack v1.0.1 — Silent Background Fix" `
-              --notes 'Fixes the flashing Command Prompt window by applying CREATE_NO_WINDOW + SW_HIDE on all background netsh and PowerShell calls, and caches adapter metadata cleanly for smooth, silent Windows tray operation.'
+              --title "NetTrack v1.0.2 — New Premium Logo & Taskbar Icon" `
+              --notes 'Adds the new NetTrack squircle icon across Windows taskbar, app window favicon, web manifest, system tray (plus paused variant), desktop shortcuts, and installer. Also isolates the app window profile so Windows never shows the generic globe icon.'
           }
