@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import platform
 import subprocess
 from typing import Any
@@ -21,7 +22,7 @@ def _format_gb(num_bytes: int, unit_mode: str = "decimal") -> str:
 
 
 def send_windows_toast(title: str, message: str) -> None:
-    """Best-effort native Windows 10/11 toast notification without blocking."""
+    """Best-effort native Windows 10/11 toast notification without flashing a console."""
     if platform.system().lower() != "windows":
         return
     safe_title = title.replace("'", "''")
@@ -36,11 +37,22 @@ def send_windows_toast(title: str, message: str) -> None:
         "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml);"
         "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('NetTrack').Show($toast);"
     )
+    extra: dict[str, Any] = {}
+    if os.name == "nt":
+        startupinfo = subprocess.STARTUPINFO()  # type: ignore[attr-defined]
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW  # type: ignore[attr-defined]
+        startupinfo.wShowWindow = subprocess.SW_HIDE  # type: ignore[attr-defined]
+        extra = {
+            "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+            "startupinfo": startupinfo,
+        }
     try:
         subprocess.Popen(
-            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
+            ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            **extra,
         )
     except OSError as exc:
         logger.debug("Toast notification skipped: %s", exc)

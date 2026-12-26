@@ -5,6 +5,9 @@ on:
   push:
     branches: [main, master]
 
+permissions:
+  contents: write
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -58,11 +61,31 @@ jobs:
           & $iscc windows\installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload NetTrack.exe and NetTrack-Setup.exe
+      - name: Upload NetTrack-Setup.exe artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NetTrack-Windows-App
-          path: |
-            dist/NetTrack.exe
-            dist/NetTrack-Setup.exe
+          name: NetTrack-Setup-Installer
+          path: dist/NetTrack-Setup.exe
           if-no-files-found: error
+
+      - name: Upload portable NetTrack.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetTrack-Portable-exe
+          path: dist/NetTrack.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "v1.0.1"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist/NetTrack-Setup.exe dist/NetTrack.exe --clobber
+          } else {
+            gh release create $tag dist/NetTrack-Setup.exe dist/NetTrack.exe `
+              --title "NetTrack v1.0.1 — Silent Background Fix" `
+              --notes 'Fixes the flashing Command Prompt window by applying CREATE_NO_WINDOW + SW_HIDE on all background netsh and PowerShell calls, and caches adapter metadata cleanly for smooth, silent Windows tray operation.'
+          }

@@ -13,6 +13,7 @@ Key accuracy guarantees:
 from __future__ import annotations
 
 import logging
+import os
 import platform
 import re
 import socket
@@ -80,6 +81,20 @@ WIFI_KEYWORDS = ("wi-fi", "wifi", "wireless", "wlan", "802.11", "airport", "cent
 ETH_KEYWORDS = ("ethernet", "realtek pcie", "intel(r) ethernet", "gigabit", "lan", "broadcom", "killer e")
 
 
+def _windows_hidden_kwargs() -> dict[str, Any]:
+    """Prevent Windows from flashing a visible console/cmd window in GUI mode."""
+    if os.name != "nt":
+        return {}
+    startupinfo = subprocess.STARTUPINFO()  # type: ignore[attr-defined]
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW  # type: ignore[attr-defined]
+    startupinfo.wShowWindow = subprocess.SW_HIDE  # type: ignore[attr-defined]
+    return {
+        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+        "startupinfo": startupinfo,
+        "stdin": subprocess.DEVNULL,
+    }
+
+
 def _run_cmd(cmd: list[str], timeout: float = 3.0) -> str:
     try:
         proc = subprocess.run(
@@ -88,6 +103,7 @@ def _run_cmd(cmd: list[str], timeout: float = 3.0) -> str:
             text=True,
             timeout=timeout,
             check=False,
+            **_windows_hidden_kwargs(),
         )
         return proc.stdout if proc.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
@@ -161,7 +177,10 @@ def _fetch_windows_adapter_metadata() -> dict[str, dict[str, str]]:
         "Select-Object Name,InterfaceDescription,PhysicalMediaType,Status,Virtual | "
         "ConvertTo-Json -Compress"
     )
-    out = _run_cmd(["powershell", "-NoProfile", "-Command", script], timeout=4.5)
+    out = _run_cmd(
+        ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script],
+        timeout=4.5,
+    )
     if not out.strip():
         return {}
     try:
@@ -191,6 +210,7 @@ class NetworkMonitor:
     def __init__(self) -> None:
         self.system = platform.system().lower()
         self._last_meta_refresh = 0.0
+        self._last_wlan_refresh = 0.0
         self._last_conn_check = 0.0
         self._internet_online = False
         self._latency_ms: float | None = None
@@ -207,13 +227,20 @@ class NetworkMonitor:
 
     def _refresh_metadata(self, force: bool = False) -> None:
         now = time.monotonic()
-        if not force and (now - self._last_meta_refresh) < 15.0:
+        if self.system == "windows":
+            # Adapter hardware descriptions rarely change — refresh every 5 minutes
+            if force or (now - self._last_meta_refresh) >= 300.0:
+                self._last_meta_refresh = now
+                self._win_meta = _fetch_windows_adapter_metadata()
+            # Wi-Fi SSID / signal — refresh every 30 seconds (completely hidden, no console flash)
+            if force or (now - self._last_wlan_refresh) >= 30.0:
+                self._last_wlan_refresh = now
+                self._win_wlan = _parse_windows_wlan_info()
+            return
+        if not force and (now - self._last_meta_refresh) < 30.0:
             return
         self._last_meta_refresh = now
-        if self.system == "windows":
-            self._win_meta = _fetch_windows_adapter_metadata()
-            self._win_wlan = _parse_windows_wlan_info()
-        elif self.system == "darwin":
+        if self.system == "darwin":
             self._macos_wifi_ports = _parse_macos_wifi_ports()
         elif self.system == "linux":
             net_dir = Path("/sys/class/net")
