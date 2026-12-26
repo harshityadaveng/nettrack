@@ -80,12 +80,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "v1.0.5"
+          $tag = "v1.0.6"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag dist/NetTrack-Setup.exe dist/NetTrack.exe --clobber
           } else {
             gh release create $tag dist/NetTrack-Setup.exe dist/NetTrack.exe `
-              --title "NetTrack v1.0.5 — Live Speedometer Speed Test" `
-              --notes 'Adds an animated live speedometer gauge on the Network tab powered by real-time Server-Sent Events (/api/speedtest/stream) measuring Ping, Jitter, Download, and Upload Mbps smoothly with Stop support and saved last-test results.'
+              --title "NetTrack v1.0.6 — Reliable Auto-Updater + Speedometer" `
+              --notes 'Adds a rate-limit-free GitHub redirect fallback when api.github.com returns HTTP 403 on shared ISP IPs, checks every 15 minutes in the background, and auto-checks when opening Settings. Includes the live animated speedometer speed test.'
           }

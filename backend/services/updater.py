@@ -26,7 +26,7 @@ from version import APP_VERSION, GITHUB_REPO, RELEASES_API_URL, RELEASES_PAGE_UR
 logger = logging.getLogger("nettrack.updater")
 
 INSTALLER_ASSET_NAME = "NetTrack-Setup.exe"
-CHECK_CACHE_SECONDS = 1800  # Check GitHub at most once per 30 minutes unless forced
+CHECK_CACHE_SECONDS = 600  # Check GitHub at most once per 10 minutes unless forced
 
 
 def parse_version(tag: str) -> tuple[int, ...]:
@@ -42,6 +42,11 @@ def parse_version(tag: str) -> tuple[int, ...]:
 
 def is_newer_version(latest_tag: str, current_version: str = APP_VERSION) -> bool:
     return parse_version(latest_tag) > parse_version(current_version)
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class AutoUpdater:
@@ -77,6 +82,57 @@ class AutoUpdater:
         with self._lock:
             return dict(self._state)
 
+    def _check_via_redirect(self) -> dict[str, Any]:
+        """Fallback using github.com/.../releases/latest 302 Location (no 60/hr API rate limit)."""
+        opener = urllib.request.build_opener(_NoRedirectHandler)
+        latest_url = f"{RELEASES_PAGE_URL}/latest"
+        req = urllib.request.Request(
+            latest_url,
+            method="GET",
+            headers={"User-Agent": f"NetTrack/{APP_VERSION}"},
+        )
+        location = ""
+        try:
+            with opener.open(req, timeout=8.0) as resp:
+                location = resp.geturl() or ""
+        except urllib.error.HTTPError as exc:
+            if exc.code in (301, 302, 303, 307, 308):
+                location = exc.headers.get("Location") or ""
+            else:
+                raise
+
+        match = re.search(r"/releases/tag/([^/?#]+)", location)
+        if not match:
+            raise ValueError("Could not determine latest release tag from GitHub redirect.")
+
+        tag = match.group(1)
+        asset_url = f"https://github.com/{GITHUB_REPO}/releases/download/{tag}/{INSTALLER_ASSET_NAME}"
+        asset_size = 0
+        try:
+            head_req = urllib.request.Request(
+                asset_url,
+                method="HEAD",
+                headers={"User-Agent": f"NetTrack/{APP_VERSION}"},
+            )
+            with urllib.request.urlopen(head_req, timeout=6.0) as head_resp:
+                asset_size = int(head_resp.headers.get("Content-Length") or 0)
+        except Exception:
+            pass
+
+        return {
+            "tag_name": tag,
+            "html_url": f"{RELEASES_PAGE_URL}/tag/{tag}",
+            "body": f"New release {tag} available on GitHub.",
+            "assets": [
+                {
+                    "name": INSTALLER_ASSET_NAME,
+                    "browser_download_url": asset_url,
+                    "size": asset_size,
+                    "digest": None,
+                }
+            ],
+        }
+
     def check_for_updates(self, force: bool = False) -> dict[str, Any]:
         now_mono = time.monotonic()
         with self._lock:
@@ -92,6 +148,8 @@ class AutoUpdater:
             self._state["status"] = "checking"
             self._state["error"] = None
 
+        release = None
+        api_error = None
         req = urllib.request.Request(
             RELEASES_API_URL,
             headers={
@@ -103,18 +161,22 @@ class AutoUpdater:
             with urllib.request.urlopen(req, timeout=8.0) as resp:
                 release = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            msg = "No releases published yet." if exc.code == 404 else f"GitHub check failed (HTTP {exc.code})."
-            with self._lock:
-                self._state["status"] = "error"
-                self._state["error"] = msg
-                self._state["checked_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-                return dict(self._state)
+            api_error = "No releases published yet." if exc.code == 404 else f"GitHub API HTTP {exc.code}"
         except Exception as exc:
-            with self._lock:
-                self._state["status"] = "error"
-                self._state["error"] = f"Could not check for updates: {exc}"
-                self._state["checked_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-                return dict(self._state)
+            api_error = str(exc)
+
+        # Automatic fallback when api.github.com hits shared-IP rate limits (HTTP 403)
+        if release is None:
+            logger.info("GitHub API check failed (%s); trying redirect fallback.", api_error)
+            try:
+                release = self._check_via_redirect()
+            except Exception as fb_exc:
+                msg = f"Could not check for updates: {fb_exc}"
+                with self._lock:
+                    self._state["status"] = "error"
+                    self._state["error"] = msg
+                    self._state["checked_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                    return dict(self._state)
 
         tag = str(release.get("tag_name") or "").strip()
         latest_clean = tag.lstrip("vV") or APP_VERSION

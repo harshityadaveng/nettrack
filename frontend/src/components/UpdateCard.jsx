@@ -8,17 +8,21 @@ export default function UpdateCard({ unitMode = "decimal" }) {
   const [info, setInfo] = useState(null);
   const [busy, setBusy] = useState(false);
 
-  const fetchStatus = async () => {
+  const fetchStatus = async (autoCheckIfIdle = false) => {
     try {
       const st = await api.updateStatus();
       setInfo(st);
+      if (autoCheckIfIdle && (st.status === "idle" || st.status === "error")) {
+        const checked = await api.checkUpdate(false);
+        setInfo(checked);
+      }
     } catch {
       // ignore transient error
     }
   };
 
   useEffect(() => {
-    fetchStatus();
+    fetchStatus(true);
   }, []);
 
   useEffect(() => {

@@ -94,14 +94,25 @@ updater = AutoUpdater(DATA_DIR, on_before_install=_request_graceful_exit)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     collector.start()
-    # Non-blocking background check 5s after startup
-    timer = threading.Timer(5.0, lambda: updater.check_for_updates(force=False))
-    timer.daemon = True
-    timer.start()
+    stop_update_loop = threading.Event()
+
+    def _update_check_loop() -> None:
+        if stop_update_loop.wait(5.0):
+            return
+        while not stop_update_loop.is_set():
+            try:
+                updater.check_for_updates(force=False)
+            except Exception as exc:
+                logger.debug("Periodic update check skipped: %s", exc)
+            if stop_update_loop.wait(900.0):  # re-check every 15 minutes
+                return
+
+    update_thread = threading.Thread(target=_update_check_loop, name="nettrack-update-check", daemon=True)
+    update_thread.start()
     try:
         yield
     finally:
-        timer.cancel()
+        stop_update_loop.set()
         collector.stop()
         db.close()
 
