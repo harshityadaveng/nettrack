@@ -44,18 +44,18 @@ export default function UsageBarChart({ data = [], unitMode = "decimal", height 
     <div style={{ width: "100%", height }}>
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={data} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
-          <CartesianGrid stroke="#1A1D23" strokeDasharray="3 3" vertical={false} />
+          <CartesianGrid stroke="#292A30" strokeDasharray="3 3" vertical={false} />
           <XAxis
             dataKey="label"
-            stroke="#5F646E"
-            tick={{ fill: "#8E939D", fontSize: 11 }}
+            stroke="#767882"
+            tick={{ fill: "#A6A6A6", fontSize: 11 }}
             tickLine={false}
             axisLine={false}
             minTickGap={16}
           />
           <YAxis
-            stroke="#5F646E"
-            tick={{ fill: "#8E939D", fontSize: 11 }}
+            stroke="#767882"
+            tick={{ fill: "#A6A6A6", fontSize: 11 }}
             tickLine={false}
             axisLine={false}
             width={72}
@@ -65,7 +65,7 @@ export default function UsageBarChart({ data = [], unitMode = "decimal", height 
           <Bar
             dataKey="rx"
             name="Download"
-            fill="#00D8F5"
+            fill="#4169E1"
             stackId={stacked ? "usage" : undefined}
             radius={stacked ? [0, 0, 0, 0] : [4, 4, 0, 0]}
             maxBarSize={36}
@@ -73,7 +73,7 @@ export default function UsageBarChart({ data = [], unitMode = "decimal", height 
           <Bar
             dataKey="tx"
             name="Upload"
-            fill="#F238A8"
+            fill="#7EA6F6"
             stackId={stacked ? "usage" : undefined}
             radius={[4, 4, 0, 0]}
             maxBarSize={36}

@@ -1,11 +1,12 @@
 import React from "react";
+import { Activity, BarChart3, AppWindow, Network, Settings } from "lucide-react";
 
 const TABS = [
-  { id: "overview", label: "Overview" },
-  { id: "usage", label: "Data usage" },
-  { id: "apps", label: "Applications" },
-  { id: "network", label: "Network" },
-  { id: "settings", label: "Settings" },
+  { id: "overview", label: "Overview", icon: Activity },
+  { id: "usage", label: "Data Usage", icon: BarChart3 },
+  { id: "apps", label: "Applications", icon: AppWindow },
+  { id: "network", label: "Network", icon: Network },
+  { id: "settings", label: "Settings", icon: Settings },
 ];
 
 export default function TopNav({ activeTab, onSelectTab, online, latencyMs, backendError, updateInfo }) {
@@ -15,19 +16,16 @@ export default function TopNav({ activeTab, onSelectTab, online, latencyMs, back
         <div className="brand">
           <img
             src="/favicon-64x64.png?v=2"
-            alt=""
-            width={28}
-            height={28}
-            style={{ borderRadius: 7, display: "block", flexShrink: 0 }}
+            alt="NetTrack"
+            width={34}
+            height={34}
+            style={{ borderRadius: 9, display: "block", flexShrink: 0 }}
           />
-          <span className="brand-wordmark">
-            <span className="brand-wordmark-white">Net</span>
-            <span className="brand-wordmark-cyan">Track</span>
-          </span>
+          <span className="brand-name">NetTrack</span>
         </div>
 
         <nav className="nav-links" role="tablist" aria-label="NetTrack navigation">
-          {TABS.map(({ id, label }) => {
+          {TABS.map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
             return (
               <button
@@ -38,7 +36,8 @@ export default function TopNav({ activeTab, onSelectTab, online, latencyMs, back
                 className={`nav-tab ${active ? "active" : ""}`}
                 onClick={() => onSelectTab(id)}
               >
-                {label}
+                <Icon size={15} />
+                <span>{label}</span>
               </button>
             );
           })}
@@ -57,14 +56,14 @@ export default function TopNav({ activeTab, onSelectTab, online, latencyMs, back
             </button>
           )}
           {backendError ? (
-            <span className="online-text offline">
+            <span className="badge danger">
               <span className="dot offline" />
               API Offline
             </span>
           ) : (
-            <span className={`online-text ${online ? "" : "offline"}`}>
+            <span className={`badge ${online ? "blue" : "danger"}`}>
               <span className={`dot ${online ? "online" : "offline"}`} />
-              {online ? `Online${latencyMs != null ? `, ${latencyMs} ms` : ""}` : "Offline"}
+              {online ? `Online${latencyMs != null ? ` · ${latencyMs}ms` : ""}` : "Offline"}
             </span>
           )}
         </div>
