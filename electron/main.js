@@ -15,6 +15,7 @@ let tray = null;
 let backendProc = null;
 let pollTimer = null;
 let isQuitting = false;
+let isInstallingUpdate = false;
 let lastTrayState = {
   paused: false,
   speedText: "Speed: Starting…",
@@ -164,7 +165,11 @@ function stopBackend() {
   const pid = backendProc.pid;
   try {
     if (process.platform === "win32") {
-      spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+      // Never kill process tree (/T) during an update install, otherwise Windows kills the spawned installer!
+      const args = isInstallingUpdate
+        ? ["/PID", String(pid), "/F"]
+        : ["/PID", String(pid), "/T", "/F"];
+      spawn("taskkill", args, {
         windowsHide: true,
         stdio: "ignore",
       });
@@ -267,8 +272,9 @@ function rebuildTrayMenu() {
 async function refreshTrayStats() {
   try {
     const live = await httpGetJson("/api/usage/live", 1800);
-    // If the built-in updater launched the silent Inno Setup installer, quit cleanly now!
+    // If the built-in updater launched the silent Inno Setup installer, quit cleanly WITHOUT /T!
     if (live?.update?.status === "installing") {
+      isInstallingUpdate = true;
       isQuitting = true;
       app.quit();
       return;
@@ -417,7 +423,7 @@ app.whenReady().then(async () => {
       needSpawn = false;
     } else if (health && health.status === "ok" && process.platform === "win32") {
       // Stale backend from an older install — stop it so we serve the new bundled UI
-      spawn("taskkill", ["/IM", "nettrack-backend.exe", "/T", "/F"], {
+      spawn("taskkill", ["/IM", "nettrack-backend.exe", "/F"], {
         windowsHide: true,
         stdio: "ignore",
       });

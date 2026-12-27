@@ -16,7 +16,7 @@ import urllib.request
 from version import GITHUB_REPO
 
 ANNOUNCEMENT_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/announcement.json"
-CACHE_TTL_SECONDS = 1800
+CACHE_TTL_SECONDS = 120
 
 DEFAULT_SEASONAL = {
     "id": "new-year-2027-card",

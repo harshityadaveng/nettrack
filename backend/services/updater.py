@@ -322,28 +322,86 @@ class AutoUpdater:
             self._state["status"] = "installing"
             self._state["error"] = None
 
-        cmd = [
-            str(installer_path),
-            "/SILENT",
-            "/CLOSEAPPLICATIONS",
-            "/RESTARTAPPLICATIONS",
-        ]
+        log_path = self.data_dir / "update-install.log"
+        # Do NOT pass /RESTARTAPPLICATIONS because installer.iss [Run] launches NetTrack cleanly
+        # after copying files. Use ShellExecuteW so the installer runs outside nettrack-backend.exe's
+        # process tree (preventing taskkill /T from killing the installer mid-update) and handles UAC cleanly.
+        args_str = (
+            f'/SILENT /CLOSEAPPLICATIONS /NORESTART /LOG="{log_path}"'
+        )
+        launched = False
+        launch_error = None
+
         try:
-            subprocess.Popen(
-                cmd,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0x00000008),
+            import ctypes
+
+            res = ctypes.windll.shell32.ShellExecuteW(
+                None,
+                "open",
+                str(installer_path),
+                args_str,
+                str(self.updates_dir),
+                1,  # SW_SHOWNORMAL so user sees silent progress bar & UAC prompt if needed
             )
-        except OSError as exc:
+            if res > 32:
+                launched = True
+            else:
+                launch_error = f"ShellExecuteW returned code {res}"
+        except Exception as exc:
+            launch_error = str(exc)
+
+        if not launched:
+            # Fallback: spawn completely detached with breakaway flags
+            cmd = [
+                str(installer_path),
+                "/SILENT",
+                "/CLOSEAPPLICATIONS",
+                "/NORESTART",
+                f"/LOG={log_path}",
+            ]
+            flags = (
+                getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+            )
+            try:
+                subprocess.Popen(
+                    cmd,
+                    cwd=str(self.updates_dir),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    creationflags=flags,
+                )
+                launched = True
+            except OSError as exc:
+                # Retry without CREATE_BREAKAWAY_FROM_JOB if job object forbids breakaway
+                try:
+                    subprocess.Popen(
+                        cmd,
+                        cwd=str(self.updates_dir),
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        close_fds=True,
+                        creationflags=(
+                            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                        ),
+                    )
+                    launched = True
+                except OSError as exc2:
+                    launch_error = f"{launch_error}; {exc}; {exc2}"
+
+        if not launched:
             with self._lock:
                 self._state["status"] = "error"
-                self._state["error"] = f"Could not launch installer: {exc}"
+                self._state["error"] = f"Could not launch installer: {launch_error}"
                 return dict(self._state)
 
         # Give HTTP response (and Electron tray poll) time to observe "installing" before exiting
-        delay_s = 3.2 if os.environ.get("NETTRACK_MANAGED_BY_ELECTRON") == "1" else 0.8
+        delay_s = 2.6 if os.environ.get("NETTRACK_MANAGED_BY_ELECTRON") == "1" else 0.8
 
         def _exit_soon() -> None:
             time.sleep(delay_s)

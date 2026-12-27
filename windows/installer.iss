@@ -3,7 +3,7 @@
 ; with the exact same AppId and /SILENT Inno Setup flags.
 
 #define MyAppName "NetTrack"
-#define MyAppVersion "1.0.11"
+#define MyAppVersion "1.0.12"
 #define MyAppPublisher "NetTrack"
 #define MyAppExeName "NetTrack.exe"
 #define MyAppIconName "NetTrack-icon-v107.ico"
@@ -66,8 +66,11 @@ procedure CloseRunningNetTrack();
 var
   ResultCode: Integer;
 begin
+  // Never pass /T on nettrack-backend.exe: if launched by an older updater,
+  // /T kills the entire child process tree (including this installer itself!).
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM NetTrack.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM nettrack-backend.exe /T /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM nettrack-backend.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(1200);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

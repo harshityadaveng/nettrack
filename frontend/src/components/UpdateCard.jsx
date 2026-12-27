@@ -78,7 +78,7 @@ export default function UpdateCard({ unitMode = "decimal" }) {
         <div>
           <h2 className="card-title">Software updates</h2>
           <p className="card-sub">
-            Current version: <span className="mono">v{info?.current_version || "1.0.11"}</span>
+            Current version: <span className="mono">v{info?.current_version || "1.0.12"}</span>
             {info?.latest_version && ` · Latest: v${info.latest_version}`}
           </p>
         </div>

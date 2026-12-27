@@ -74,17 +74,17 @@ jobs:
           path: dist/NetTrack-Setup.exe
           if-no-files-found: error
 
-      - name: Publish GitHub Release v1.0.11
+      - name: Publish GitHub Release v1.0.12
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "v1.0.11"
+          $tag = "v1.0.12"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag dist/NetTrack-Setup.exe --clobber
           } else {
             gh release create $tag dist/NetTrack-Setup.exe `
-              --title "NetTrack v1.0.11 — Happy New Year 2027! Fireworks Card" `
-              --notes 'Updates the Happy New Year 2027 banner with the sleek fireworks card design (NetTrack icon, glowing electric-blue 2027!, wave glow, twinkling SVG fireworks, and "Thanks for Using NetTrack" · Team NetTrack signature). Also updates live remote announcement.json.'
+              --title "NetTrack v1.0.12 — Auto-Updater Install Fix + 2027 Card" `
+              --notes 'Fixes the bug where in-app updates downloaded but did not install (taskkill /T was killing the child Inno Setup installer!). Now launches the installer out-of-tree via Windows ShellExecuteW with install logging, removes /T from installer.iss and Electron update shutdown, and polls remote announcement.json every 2 minutes. Includes the Happy New Year 2027 fireworks card banner!'
           }

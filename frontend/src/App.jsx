@@ -77,7 +77,7 @@ export default function App() {
 
   useEffect(() => {
     fetchAnnouncement();
-    const id = setInterval(fetchAnnouncement, 30 * 60 * 1000);
+    const id = setInterval(fetchAnnouncement, 2 * 60 * 1000);
     return () => clearInterval(id);
   }, [fetchAnnouncement]);
 
