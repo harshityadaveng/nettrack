@@ -1,5 +1,5 @@
 import React from "react";
-import { Activity, BarChart3, AppWindow, Network, Settings } from "lucide-react";
+import { Activity, BarChart3, AppWindow, Network, Settings, Snowflake } from "lucide-react";
 
 const TABS = [
   { id: "overview", label: "Overview", icon: Activity },
@@ -9,7 +9,17 @@ const TABS = [
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
-export default function TopNav({ activeTab, onSelectTab, online, latencyMs, backendError, updateInfo }) {
+export default function TopNav({
+  activeTab,
+  onSelectTab,
+  online,
+  latencyMs,
+  backendError,
+  updateInfo,
+  hasSeasonalTheme,
+  showWinter,
+  onToggleWinter,
+}) {
   return (
     <div className="topnav-wrap">
       <header className="topnav">
@@ -44,6 +54,17 @@ export default function TopNav({ activeTab, onSelectTab, online, latencyMs, back
         </nav>
 
         <div className="nav-status">
+          {hasSeasonalTheme && (
+            <button
+              type="button"
+              className={`winter-nav-toggle ${showWinter ? "active" : ""}`}
+              onClick={onToggleWinter}
+              title={showWinter ? "Hide winter decoration" : "Show New Year 2027 decoration"}
+              aria-label="Toggle winter decoration"
+            >
+              <Snowflake size={14} />
+            </button>
+          )}
           {updateInfo?.update_available && updateInfo?.latest_version && (
             <button
               type="button"

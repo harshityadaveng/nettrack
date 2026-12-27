@@ -1008,3 +1008,195 @@ html, body {
     padding: 16px;
   }
 }
+
+/* ==========================================================================
+   Winter & Happy New Year 2027 Decoration (Dark / Ice-Blue Theme)
+   ========================================================================== */
+.winter-snow-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 40;
+}
+
+.winter-flake {
+  position: absolute;
+  top: -12px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(235, 245, 255, 0.95) 0%, rgba(168, 204, 255, 0.45) 70%, transparent 100%);
+  box-shadow: 0 0 6px rgba(180, 212, 255, 0.35);
+  will-change: transform, opacity;
+  animation-name: winter-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+@keyframes winter-fall {
+  0% {
+    transform: translate3d(0, -10px, 0);
+  }
+  50% {
+    transform: translate3d(var(--snow-drift, 16px), 52vh, 0);
+  }
+  100% {
+    transform: translate3d(0, 105vh, 0);
+  }
+}
+
+.winter-banner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+  padding: 14px 18px;
+  border-radius: var(--radius-lg, 16px);
+  background:
+    radial-gradient(circle at 12% 20%, rgba(65, 105, 225, 0.22), transparent 55%),
+    radial-gradient(circle at 88% 80%, rgba(184, 216, 255, 0.14), transparent 50%),
+    linear-gradient(135deg, #131926 0%, #161b26 55%, #191a20 100%);
+  border: 1px solid rgba(130, 172, 255, 0.28);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(220, 236, 255, 0.14);
+  overflow: hidden;
+  z-index: 2;
+}
+
+.winter-frost-edge {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(198, 224, 255, 0.65) 22%,
+    rgba(65, 105, 225, 0.85) 50%,
+    rgba(220, 238, 255, 0.7) 78%,
+    transparent 100%
+  );
+  opacity: 0.85;
+}
+
+.winter-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-width: 0;
+  flex: 1;
+}
+
+.winter-icon-wrap {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #dcebff;
+  background: linear-gradient(135deg, rgba(65, 105, 225, 0.35), rgba(11, 61, 163, 0.35));
+  border: 1px solid rgba(164, 200, 255, 0.35);
+}
+
+.winter-banner-copy {
+  min-width: 0;
+}
+
+.winter-banner-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.winter-banner-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 680;
+  letter-spacing: -0.015em;
+  color: #f4f8ff;
+}
+
+.winter-year-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #dbeafe;
+  background: rgba(65, 105, 225, 0.28);
+  border: 1px solid rgba(160, 198, 255, 0.38);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.winter-banner-msg {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: #b7c6e0;
+  line-height: 1.45;
+}
+
+.winter-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.winter-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(155, 192, 255, 0.25);
+  background: rgba(25, 32, 48, 0.72);
+  color: #b7c6e0;
+  font-size: 12px;
+  font-weight: 540;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.winter-chip-btn:hover,
+.winter-chip-btn.active {
+  color: #f0f6ff;
+  border-color: rgba(155, 192, 255, 0.5);
+  background: rgba(65, 105, 225, 0.26);
+}
+
+.winter-icon-btn,
+.winter-nav-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid rgba(155, 192, 255, 0.22);
+  background: rgba(25, 32, 48, 0.65);
+  color: #b7c6e0;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.winter-icon-btn:hover,
+.winter-nav-toggle:hover,
+.winter-nav-toggle.active {
+  color: #eaf3ff;
+  border-color: rgba(155, 192, 255, 0.5);
+  background: rgba(65, 105, 225, 0.24);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .winter-flake {
+    animation: none;
+    display: none;
+  }
+}
+

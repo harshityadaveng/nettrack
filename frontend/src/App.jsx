@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import TopNav from "./components/TopNav.jsx";
+import { FestiveBanner, WinterSnowfall } from "./components/WinterDecoration.jsx";
 import Overview from "./pages/Overview.jsx";
 import DataUsage from "./pages/DataUsage.jsx";
 import Applications from "./pages/Applications.jsx";
@@ -7,6 +8,9 @@ import Network from "./pages/Network.jsx";
 import Settings from "./pages/Settings.jsx";
 import { api } from "./services/api.js";
 import { usePolling } from "./hooks/usePolling.js";
+
+const SNOW_PREF_KEY = "nettrack_winter_snow";
+const DISMISS_PREF_KEY = "nettrack_dismissed_announcement";
 
 export default function App() {
   const [activeTab, setActiveTab] = useState(() => {
@@ -16,12 +20,39 @@ export default function App() {
   const [live, setLive] = useState(null);
   const [settings, setSettings] = useState(null);
   const [backendError, setBackendError] = useState("");
+  const [announcement, setAnnouncement] = useState(null);
+  const [snowEnabled, setSnowEnabled] = useState(() => {
+    try {
+      return localStorage.getItem(SNOW_PREF_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const [dismissedId, setDismissedId] = useState(() => {
+    try {
+      return localStorage.getItem(DISMISS_PREF_KEY) || "";
+    } catch {
+      return "";
+    }
+  });
 
   useEffect(() => {
     api.getSettings()
       .then((s) => setSettings(s))
       .catch(() => {});
   }, []);
+
+  const fetchAnnouncement = useCallback(() => {
+    api.announcement()
+      .then((res) => setAnnouncement(res))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    fetchAnnouncement();
+    const id = setInterval(fetchAnnouncement, 30 * 60 * 1000);
+    return () => clearInterval(id);
+  }, [fetchAnnouncement]);
 
   const pollLive = useCallback(async () => {
     try {
@@ -45,8 +76,51 @@ export default function App() {
     }
   };
 
+  const hasSeasonal = Boolean(announcement?.active);
+  const bannerVisible = hasSeasonal && dismissedId !== announcement?.id;
+  const showSnow = Boolean(bannerVisible && announcement?.snow && snowEnabled);
+
+  const handleToggleSnow = () => {
+    setSnowEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SNOW_PREF_KEY, next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const handleToggleWinterFromNav = () => {
+    if (dismissedId === announcement?.id) {
+      setDismissedId("");
+      setSnowEnabled(true);
+      try {
+        localStorage.removeItem(DISMISS_PREF_KEY);
+        localStorage.setItem(SNOW_PREF_KEY, "1");
+      } catch {
+        // ignore
+      }
+    } else {
+      handleDismissAnnouncement();
+    }
+  };
+
+  const handleDismissAnnouncement = () => {
+    const id = announcement?.id || "";
+    setDismissedId(id);
+    try {
+      localStorage.setItem(DISMISS_PREF_KEY, id);
+    } catch {
+      // ignore
+    }
+  };
+
   return (
-    <div className="app-root">
+    <div className={`app-root ${bannerVisible ? "has-winter-theme" : ""}`}>
+      <WinterSnowfall enabled={showSnow} />
+
       <TopNav
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -54,9 +128,21 @@ export default function App() {
         latencyMs={live?.latency_ms ?? null}
         backendError={backendError}
         updateInfo={live?.update}
+        hasSeasonalTheme={hasSeasonal}
+        showWinter={bannerVisible}
+        onToggleWinter={handleToggleWinterFromNav}
       />
 
       <main className="page-container">
+        {bannerVisible && (
+          <FestiveBanner
+            announcement={announcement}
+            snowEnabled={snowEnabled}
+            onToggleSnow={handleToggleSnow}
+            onDismiss={handleDismissAnnouncement}
+          />
+        )}
+
         {backendError && (
           <div className="notice-banner danger" role="alert">
             <div className="notice-text">{backendError}</div>

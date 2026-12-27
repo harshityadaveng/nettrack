@@ -66,6 +66,7 @@ logging.basicConfig(
 logger = logging.getLogger("nettrack.api")
 
 import threading
+from services.announcement_svc import AnnouncementService
 from services.updater import AutoUpdater
 from version import APP_VERSION
 
@@ -89,6 +90,7 @@ def _request_graceful_exit() -> None:
 
 
 updater = AutoUpdater(DATA_DIR, on_before_install=_request_graceful_exit)
+announcement_svc = AnnouncementService()
 
 
 @asynccontextmanager
@@ -431,6 +433,11 @@ def download_update() -> dict:
 @app.post("/api/update/install")
 def install_update() -> dict:
     return updater.install_downloaded_update()
+
+
+@app.get("/api/announcement")
+def get_announcement(force: bool = Query(default=False)) -> dict:
+    return announcement_svc.get_announcement(force=force)
 
 
 @app.post("/api/pause")

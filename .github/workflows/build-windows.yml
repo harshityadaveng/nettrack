@@ -74,17 +74,17 @@ jobs:
           path: dist/NetTrack-Setup.exe
           if-no-files-found: error
 
-      - name: Publish GitHub Release v1.0.8
+      - name: Publish GitHub Release v1.0.9
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "v1.0.8"
+          $tag = "v1.0.9"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag dist/NetTrack-Setup.exe --clobber
           } else {
             gh release create $tag dist/NetTrack-Setup.exe `
-              --title "NetTrack v1.0.8 — Clean Scrollbar-Free Electron UI" `
-              --notes 'Removes the bright white Windows scrollbar while keeping smooth mouse-wheel/trackpad/keyboard scrolling, and sets Electron nativeTheme + CSS color-scheme to dark.'
+              --title "NetTrack v1.0.9 — Happy New Year 2027! ❄️" `
+              --notes 'Happy New Year 2027! Adds a subtle dark winter snowfall decoration and frosted New Year greeting banner (with Snow On/Off & Hide toggle), plus live remote announcement.json support so future festival greetings appear automatically with NO software update needed!'
           }
