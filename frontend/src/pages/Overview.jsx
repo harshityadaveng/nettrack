@@ -1,35 +1,25 @@
 import React, { useCallback, useState } from "react";
-import { ArrowDown, ArrowUp, Clock, Gauge, HardDrive, Wifi } from "lucide-react";
+import SpeedometerGauge from "../charts/SpeedometerGauge.jsx";
 import LiveSpeedChart from "../charts/LiveSpeedChart.jsx";
-import UsageBarChart from "../charts/UsageBarChart.jsx";
-import StatCard from "../components/StatCard.jsx";
-import ProgressBar from "../components/ProgressBar.jsx";
 import AlertBanner from "../components/AlertBanner.jsx";
 import { api } from "../services/api.js";
 import { usePolling } from "../hooks/usePolling.js";
-import { formatBytes, formatDuration, formatSpeed, formatTimestamp, splitHeroBytes } from "../utils/format.js";
+import { formatBytes, formatSpeed, formatTimestamp } from "../utils/format.js";
 
-export default function Overview({ live, settings, onAckAlert, onNavigate }) {
+export default function Overview({ live, settings, speedTest, onAckAlert, onNavigate }) {
   const unitMode = settings?.unit_mode || "decimal";
-  const [period, setPeriod] = useState("hourly");
-  const [chartData, setChartData] = useState([]);
-  const [chartTotal, setChartTotal] = useState(0);
+  const [appsPayload, setAppsPayload] = useState(null);
 
-  const loadChart = useCallback(async () => {
+  const loadApps = useCallback(async () => {
     try {
-      let res;
-      if (period === "hourly") res = await api.hourlyUsage();
-      else if (period === "daily") res = await api.dailyUsage(14);
-      else if (period === "weekly") res = await api.weeklyUsage(8);
-      else res = await api.monthlyUsage(12);
-      setChartData(res.series || []);
-      setChartTotal(res.summary?.total || 0);
+      const res = await api.appUsage("30d");
+      setAppsPayload(res);
     } catch {
-      // handled cleanly by parent banner
+      // ignore transient error
     }
-  }, [period]);
+  }, []);
 
-  usePolling(loadChart, 10_000, true);
+  usePolling(loadApps, 12_000, true);
 
   const totals = live?.totals || {
     session: { rx: 0, tx: 0, total: 0 },
@@ -38,223 +28,261 @@ export default function Overview({ live, settings, onAckAlert, onNavigate }) {
     monthly: { rx: 0, tx: 0, total: 0 },
   };
   const limits = live?.limits || {};
-  const speed = live?.speed || { download_bps: 0, upload_bps: 0, peak_download_bps: 0, peak_upload_bps: 0 };
+  const speed = live?.speed || { download_bps: 0, upload_bps: 0 };
   const adapter = live?.active_adapter;
-  const hero = splitHeroBytes(totals.monthly.total, unitMode);
   const warningPct = settings?.warning_pct ?? 80;
+
+  // Subtitle matching "Wi-Fi: <SSID>" / "Ethernet: <name>"
+  let adapterSubtitle = "No active physical network adapter";
+  if (adapter) {
+    if (adapter.type === "wifi") {
+      adapterSubtitle = `Wi-Fi: ${adapter.ssid || adapter.name}`;
+    } else {
+      adapterSubtitle = `Ethernet: ${adapter.name}`;
+    }
+  }
+
+  // Daily & monthly progress ratios
+  const dailyLimit = limits.daily_limit_bytes || 0;
+  const dailyPct = dailyLimit > 0 ? Math.min(100, limits.daily_pct || 0) : 0;
+  const dailyTone = (limits.daily_pct || 0) >= 100 ? "danger" : (limits.daily_pct || 0) >= warningPct ? "warn" : "";
+
+  const monthlyLimit = limits.monthly_limit_bytes || 0;
+  const monthlyPct = monthlyLimit > 0 ? Math.min(100, limits.monthly_pct || 0) : 0;
+  const monthlyTone = (limits.monthly_pct || 0) >= 100 ? "danger" : (limits.monthly_pct || 0) >= warningPct ? "warn" : "";
+  const monthOverPace = monthlyLimit > 0 && (limits.projected_monthly_bytes || 0) > monthlyLimit;
+
+  // Real app usage bars (measured ETW bytes when available, honest live sockets otherwise)
+  const measuredApps = appsPayload?.measured_apps || [];
+  const activeConns = appsPayload?.active_connections || [];
+  const hasMeasured = measuredApps.length > 0;
+  const topMeasured = measuredApps.slice(0, 4);
+  const otherBytes = measuredApps.slice(4).reduce((sum, a) => sum + (a.total_bytes || 0), 0);
+  const appBars = hasMeasured
+    ? [
+        ...topMeasured.map((a) => ({ label: a.app_name, value: a.total_bytes, display: formatBytes(a.total_bytes, unitMode, 1) })),
+        ...(otherBytes > 0 ? [{ label: "Other apps", value: otherBytes, display: formatBytes(otherBytes, unitMode, 1) }] : []),
+      ]
+    : activeConns.slice(0, 5).map((a) => ({
+        label: a.app_name,
+        value: Math.max(1, a.established_count || a.active_connections || 1),
+        display: `${a.established_count || a.active_connections} ${
+          (a.established_count || a.active_connections) === 1 ? "conn" : "conns"
+        }`,
+      }));
+  const maxBarValue = Math.max(1, ...appBars.map((b) => b.value));
+
+  const latestUnacked = (live?.unacked_alerts || [])[0];
 
   return (
     <>
       <div className="page-header">
         <div>
           <h1 className="page-title">Overview</h1>
-          <p className="page-subtitle">
-            {adapter
-              ? `Monitoring ${adapter.name}${adapter.ssid ? ` (${adapter.ssid})` : ""} · ${adapter.type === "wifi" ? "Wi-Fi" : "Ethernet"}`
-              : "No active physical Wi-Fi or Ethernet adapter detected"}
-          </p>
+          <p className="page-subtitle">{adapterSubtitle}</p>
         </div>
-        <span className="badge">
-          Updated {formatTimestamp(live?.updated_at)}
-        </span>
+        <span className="updated-text">Updated {formatTimestamp(live?.updated_at)}</span>
       </div>
 
-      <AlertBanner alerts={live?.unacked_alerts || []} onAck={onAckAlert} />
+      {latestUnacked && (
+        <AlertBanner alerts={live?.unacked_alerts || []} onAck={onAckAlert} />
+      )}
 
-      <div className="hero-grid">
-        <section className="hero-card">
-          <div className="hero-top">
+      {/* Top Row: Speed Test Gauge + Live 60s Throughput */}
+      <div className="overview-top-grid">
+        <section className="card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 14 }}>
+          <h2 className="card-title">Speed test</h2>
+
+          <SpeedometerGauge
+            mbps={speedTest.gaugeMbps}
+            phase={speedTest.phase}
+            progress={speedTest.progress}
+            compact
+          />
+
+          <div className="overview-speed-stats">
             <div>
-              <p className="hero-label">Billing cycle consumption</p>
-              <div className="hero-number-row">
-                <span className="hero-number">{hero.value}</span>
-                <span className="hero-unit">{hero.unit}</span>
+              <div className="ov-mini-label">Upload</div>
+              <div className="ov-mini-val magenta">
+                {speedTest.result?.upload_mbps != null ? `${speedTest.result.upload_mbps} Mbps` : "—"}
               </div>
-              {limits.cycle && (
-                <p className="page-subtitle" style={{ marginTop: 6 }}>
-                  {limits.cycle.start} to {limits.cycle.end} · Day {limits.cycle.days_elapsed} of {limits.cycle.days_total}
-                </p>
+            </div>
+            <div>
+              <div className="ov-mini-label">Ping</div>
+              <div className="ov-mini-val">
+                {speedTest.result?.latency_ms != null ? `${speedTest.result.latency_ms} ms` : live?.latency_ms != null ? `${live.latency_ms} ms` : "—"}
+              </div>
+            </div>
+            <div>
+              <div className="ov-mini-label">Jitter</div>
+              <div className="ov-mini-val">
+                {speedTest.result?.jitter_ms != null ? `${speedTest.result.jitter_ms} ms` : "—"}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 2 }}>
+            {speedTest.testing ? (
+              <button type="button" className="btn btn-danger" onClick={speedTest.stop}>
+                Stop test
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={settings?.speedtest_enabled === false}
+                onClick={speedTest.start}
+              >
+                {speedTest.result?.download_mbps != null ? "Start speed test" : "Start speed test"}
+              </button>
+            )}
+            {(speedTest.error || speedTest.result?.error) && (
+              <span style={{ fontSize: 12, color: "var(--warn)" }}>
+                {speedTest.error || speedTest.result?.error}
+              </span>
+            )}
+          </div>
+        </section>
+
+        <section className="card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
+          <div>
+            <div className="card-head" style={{ marginBottom: 4 }}>
+              <h2 className="card-title">Live speed, last 60 seconds</h2>
+              <div style={{ display: "flex", alignItems: "center", gap: 14, fontSize: 12.5 }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--cyan)" }}>
+                  <span className="dot dl" /> Download
+                </span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--magenta)" }}>
+                  <span className="dot ul" /> Upload
+                </span>
+              </div>
+            </div>
+
+            <div className="live-readouts">
+              <span className="live-big-dl">{formatSpeed(speed.download_bps, unitMode)}</span>
+              <span className="live-big-ul">{formatSpeed(speed.upload_bps, unitMode)}</span>
+            </div>
+          </div>
+
+          <LiveSpeedChart data={live?.sparkline || []} unitMode={unitMode} height={220} />
+        </section>
+      </div>
+
+      {/* Bottom Row: Data Limit + Alerts + App Usage This Month */}
+      <div className="overview-bottom-grid">
+        <section className="card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 16 }}>
+          <div>
+            <h2 className="card-title">Data limit</h2>
+            <div className="limit-hero">{formatBytes(totals.today.total, unitMode)}</div>
+            <div className="limit-sub">
+              {dailyLimit > 0
+                ? `of ${formatBytes(dailyLimit, unitMode, 0)} today, ${formatBytes(limits.daily_remaining_bytes, unitMode, 1)} left`
+                : "No daily limit configured"}
+            </div>
+            <div className="glow-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(dailyPct)}>
+              <div className={`glow-fill ${dailyTone}`} style={{ width: `${dailyLimit > 0 ? Math.max(dailyPct > 0 ? 3 : 0, dailyPct) : 0}%` }} />
+            </div>
+
+            <div className="limit-sub" style={{ marginTop: 18, marginBottom: 8 }}>
+              Month: {formatBytes(totals.monthly.total, unitMode)}
+              {monthlyLimit > 0 ? ` of ${formatBytes(monthlyLimit, unitMode, 0)}` : " (no cap)"}
+            </div>
+            <div className="glow-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(monthlyPct)}>
+              <div className={`glow-fill ${monthlyTone}`} style={{ width: `${monthlyLimit > 0 ? Math.max(monthlyPct > 0 ? 3 : 0, monthlyPct) : 0}%` }} />
+            </div>
+          </div>
+
+          <div>
+            <button type="button" className="btn" onClick={() => onNavigate("settings")}>
+              Edit limits
+            </button>
+          </div>
+        </section>
+
+        <section className="card">
+          <h2 className="card-title">Alerts</h2>
+          <div className="alert-stack">
+            <div className="alert-tile">
+              <div className={`alert-tile-title ${dailyTone === "danger" ? "danger" : dailyTone === "warn" ? "warn" : ""}`}>
+                {dailyLimit > 0
+                  ? `${Math.round(limits.daily_pct || 0)}% of daily limit used`
+                  : "Daily tracking active"}
+              </div>
+              <div className="alert-tile-sub">
+                {dailyLimit > 0
+                  ? `${formatBytes(limits.daily_remaining_bytes, unitMode, 1)} left for today`
+                  : `${formatBytes(totals.today.total, unitMode)} used so far today`}
+              </div>
+            </div>
+
+            <div className="alert-tile">
+              <div className={`alert-tile-title ${monthOverPace ? "warn" : "cyan"}`}>
+                {monthlyLimit <= 0
+                  ? "Monthly limit off"
+                  : monthOverPace
+                    ? "Month projected over limit"
+                    : "Month is on track"}
+              </div>
+              <div className="alert-tile-sub">
+                Projected {formatBytes(limits.projected_monthly_bytes, unitMode)}
+                {monthlyLimit > 0 ? ` of ${formatBytes(monthlyLimit, unitMode, 0)}` : ""}
+              </div>
+            </div>
+
+            <div className="alert-tile">
+              <div className="alert-tile-title">Warn me at {warningPct}%</div>
+              <div className="alert-tile-sub">
+                {settings?.notifications_enabled !== false
+                  ? "On, Windows notification"
+                  : "Off, in-app only"}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 12 }}>
+          <div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
+              <h2 className="card-title">
+                {hasMeasured ? "App usage this month" : "Active network apps"}
+              </h2>
+              {!hasMeasured && (
+                <span style={{ fontSize: 11, color: "var(--text-muted)" }}>ETW off</span>
               )}
             </div>
 
-            <div className="split-group">
-              <div className="split-stat">
-                <span className="dot dl" />
-                <div>
-                  <div className="split-label">Downloaded</div>
-                  <div className="split-val">{formatBytes(totals.monthly.rx, unitMode)}</div>
-                </div>
+            {appBars.length === 0 ? (
+              <div className="empty-state" style={{ padding: "26px 8px" }}>
+                {hasMeasured
+                  ? "No measured app traffic yet."
+                  : "No active external connections right now. Enable ETW for byte totals."}
               </div>
-              <div className="split-stat">
-                <span className="dot ul" />
-                <div>
-                  <div className="split-label">Uploaded</div>
-                  <div className="split-val">{formatBytes(totals.monthly.tx, unitMode)}</div>
-                </div>
+            ) : (
+              <div className="app-bar-list">
+                {appBars.map((item) => (
+                  <div key={item.label} className="app-bar-row">
+                    <div className="app-bar-head">
+                      <span className="app-bar-name">{item.label}</span>
+                      <span className="app-bar-val">{item.display}</span>
+                    </div>
+                    <div className="glow-track">
+                      <div
+                        className="glow-fill"
+                        style={{ width: `${Math.max(4, (item.value / maxBarValue) * 100)}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
               </div>
-            </div>
+            )}
           </div>
 
-          <ProgressBar
-            label={
-              limits.monthly_limit_bytes > 0
-                ? `${limits.monthly_pct?.toFixed(1)}% of ${formatBytes(limits.monthly_limit_bytes, unitMode, 0)} monthly limit`
-                : "No monthly limit configured"
-            }
-            rightLabel={
-              limits.monthly_limit_bytes > 0
-                ? `${formatBytes(limits.monthly_remaining_bytes, unitMode)} remaining`
-                : `Projected: ${formatBytes(limits.projected_monthly_bytes, unitMode)}`
-            }
-            percent={limits.monthly_limit_bytes > 0 ? limits.monthly_pct : 0}
-            warningPct={warningPct}
-          />
-        </section>
-
-        <section className="card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 16 }}>
-          <div>
-            <div className="card-head" style={{ marginBottom: 10 }}>
-              <div>
-                <h2 className="card-title">Daily allowance</h2>
-                <p className="card-sub">
-                  {limits.daily_limit_bytes > 0
-                    ? `${formatBytes(limits.daily_remaining_bytes, unitMode)} left today`
-                    : "Unlimited daily tracking"}
-                </p>
-              </div>
-              <span className="badge blue">
-                {limits.daily_limit_bytes > 0 ? `${limits.daily_pct?.toFixed(1)}%` : "No cap"}
-              </span>
-            </div>
-            <ProgressBar
-              label={`Used today: ${formatBytes(totals.today.total, unitMode)}`}
-              rightLabel={limits.daily_limit_bytes > 0 ? formatBytes(limits.daily_limit_bytes, unitMode, 0) : "—"}
-              percent={limits.daily_limit_bytes > 0 ? limits.daily_pct : 0}
-              warningPct={warningPct}
-            />
-          </div>
-
-          <div className="card-subtle" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-            <div>
-              <div className="kv-label" style={{ fontSize: 11.5 }}>Daily average</div>
-              <div className="mono" style={{ fontWeight: 600, marginTop: 2 }}>
-                {formatBytes(limits.daily_avg_bytes, unitMode)}
-              </div>
-            </div>
-            <div>
-              <div className="kv-label" style={{ fontSize: 11.5 }}>Projected cycle</div>
-              <div className="mono" style={{ fontWeight: 600, marginTop: 2 }}>
-                {formatBytes(limits.projected_monthly_bytes, unitMode)}
-              </div>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      <div className="kpi-grid">
-        <StatCard
-          label="Download speed"
-          value={formatSpeed(speed.download_bps, unitMode)}
-          sub={`Peak: ${formatSpeed(speed.peak_download_bps, unitMode)}`}
-          icon={ArrowDown}
-        />
-        <StatCard
-          label="Upload speed"
-          value={formatSpeed(speed.upload_bps, unitMode)}
-          sub={`Peak: ${formatSpeed(speed.peak_upload_bps, unitMode)}`}
-          icon={ArrowUp}
-        />
-        <StatCard
-          label="Last 7 days"
-          value={formatBytes(totals.week.total, unitMode)}
-          sub={`↓ ${formatBytes(totals.week.rx, unitMode, 1)} · ↑ ${formatBytes(totals.week.tx, unitMode, 1)}`}
-          icon={HardDrive}
-        />
-        <StatCard
-          label="Current session"
-          value={formatBytes(totals.session.total, unitMode)}
-          sub={`Active ${formatDuration(live?.uptime_seconds)}`}
-          icon={Clock}
-        />
-      </div>
-
-      <section className="card">
-        <div className="card-head">
-          <div>
-            <h2 className="card-title">Live throughput</h2>
-            <p className="card-sub">Real-time 60-second download and upload speeds from psutil counters</p>
-          </div>
-          <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 12.5 }}>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span className="dot dl" />
-              <span className="text-muted">Download</span>
-              <span className="mono">{formatSpeed(speed.download_bps, unitMode)}</span>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+              {hasMeasured ? "Measured via Windows ETW" : "Live sockets (no fake bytes)"}
             </span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span className="dot ul" />
-              <span className="text-muted">Upload</span>
-              <span className="mono">{formatSpeed(speed.upload_bps, unitMode)}</span>
-            </span>
-          </div>
-        </div>
-        <LiveSpeedChart data={live?.sparkline || []} unitMode={unitMode} />
-      </section>
-
-      <div className="two-col-wide">
-        <section className="card">
-          <div className="card-head">
-            <div>
-              <h2 className="card-title">Data usage analytics</h2>
-              <p className="card-sub">Total for period: {formatBytes(chartTotal, unitMode)}</p>
-            </div>
-            <div className="segmented" role="group" aria-label="Timeframe">
-              {["hourly", "daily", "weekly", "monthly"].map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  className={`seg-btn ${period === p ? "active" : ""}`}
-                  onClick={() => setPeriod(p)}
-                >
-                  {p.charAt(0).toUpperCase() + p.slice(1)}
-                </button>
-              ))}
-            </div>
-          </div>
-          <UsageBarChart data={chartData} unitMode={unitMode} />
-        </section>
-
-        <section className="card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 14 }}>
-          <div>
-            <div className="card-head" style={{ marginBottom: 12 }}>
-              <div>
-                <h2 className="card-title">Active connection &amp; attribution</h2>
-                <p className="card-sub">Real hardware &amp; process monitor status</p>
-              </div>
-              <Wifi size={16} className="stat-icon" />
-            </div>
-
-            <div className="adapter-kv">
-              <span className="kv-label">Adapter</span>
-              <span className="kv-val mono">{adapter?.name || "—"}</span>
-              <span className="kv-label">IPv4 Address</span>
-              <span className="kv-val mono">{adapter?.ipv4 || "—"}</span>
-              <span className="kv-label">Link Speed</span>
-              <span className="kv-val">{adapter?.link_speed_mbps ? `${adapter.link_speed_mbps} Mbps` : "—"}</span>
-              <span className="kv-label">Latency</span>
-              <span className="kv-val">{live?.latency_ms != null ? `${live.latency_ms} ms` : "Offline"}</span>
-              <span className="kv-label">Per-App Mode</span>
-              <span className="kv-val">
-                {live?.app_monitor?.mode === "etw_measured" ? "ETW Measured" : "Connections Only"}
-              </span>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button type="button" className="btn" onClick={() => onNavigate("apps")}>
-              <Gauge size={14} /> View Applications
-            </button>
-            <button type="button" className="btn" onClick={() => onNavigate("network")}>
-              Network Details
+            <button type="button" className="btn btn-ghost" style={{ fontSize: 12 }} onClick={() => onNavigate("apps")}>
+              View all →
             </button>
           </div>
         </section>

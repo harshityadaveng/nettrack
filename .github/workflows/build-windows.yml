@@ -80,12 +80,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "v1.0.6"
+          $tag = "v1.0.7"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag dist/NetTrack-Setup.exe dist/NetTrack.exe --clobber
           } else {
             gh release create $tag dist/NetTrack-Setup.exe dist/NetTrack.exe `
-              --title "NetTrack v1.0.6 — Reliable Auto-Updater + Speedometer" `
-              --notes 'Adds a rate-limit-free GitHub redirect fallback when api.github.com returns HTTP 403 on shared ISP IPs, checks every 15 minutes in the background, and auto-checks when opening Settings. Includes the live animated speedometer speed test.'
+              --title "NetTrack v1.0.7 — Redesigned AMOLED UI" `
+              --notes 'Complete visual redesign with pure black AMOLED canvas, electric cyan and magenta live speed curves, glowing semicircular Speedometer gauge directly on Overview, cleaner top navigation pills, glowing Data Limit & Alerts cards, and real-data App Usage bars.'
           }

@@ -211,7 +211,7 @@ export default function Settings({ settings, onSettingsUpdated }) {
               {saving ? "Saving…" : "Save settings"}
             </button>
             {savedMsg && (
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12.5, color: "#9ebeff" }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12.5, color: "var(--cyan)" }}>
                 <Check size={14} /> {savedMsg}
               </span>
             )}

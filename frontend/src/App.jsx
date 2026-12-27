@@ -7,6 +7,7 @@ import Network from "./pages/Network.jsx";
 import Settings from "./pages/Settings.jsx";
 import { api } from "./services/api.js";
 import { usePolling } from "./hooks/usePolling.js";
+import { useSpeedTest } from "./hooks/useSpeedTest.js";
 
 export default function App() {
   const [activeTab, setActiveTab] = useState(() => {
@@ -16,6 +17,7 @@ export default function App() {
   const [live, setLive] = useState(null);
   const [settings, setSettings] = useState(null);
   const [backendError, setBackendError] = useState("");
+  const speedTest = useSpeedTest();
 
   useEffect(() => {
     api.getSettings()
@@ -67,6 +69,7 @@ export default function App() {
           <Overview
             live={live}
             settings={settings}
+            speedTest={speedTest}
             onAckAlert={handleAckAlert}
             onNavigate={setActiveTab}
           />
@@ -74,7 +77,11 @@ export default function App() {
         {activeTab === "usage" && <DataUsage settings={settings} />}
         {activeTab === "apps" && <Applications settings={settings} />}
         {activeTab === "network" && (
-          <Network settings={settings} onSettingsUpdated={setSettings} />
+          <Network
+            settings={settings}
+            speedTest={speedTest}
+            onSettingsUpdated={setSettings}
+          />
         )}
         {activeTab === "settings" && (
           <Settings settings={settings} onSettingsUpdated={setSettings} />

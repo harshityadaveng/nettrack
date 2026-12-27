@@ -78,7 +78,7 @@ export default function UpdateCard({ unitMode = "decimal" }) {
         <div>
           <h2 className="card-title">Software updates</h2>
           <p className="card-sub">
-            Current version: <span className="mono">v{info?.current_version || "1.0.3"}</span>
+            Current version: <span className="mono">v{info?.current_version || "1.0.7"}</span>
             {info?.latest_version && ` · Latest: v${info.latest_version}`}
           </p>
         </div>
@@ -94,7 +94,7 @@ export default function UpdateCard({ unitMode = "decimal" }) {
 
       {status === "up_to_date" && (
         <div className="card-subtle" style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 13 }}>
-          <CheckCircle2 size={16} style={{ color: "#4169E1", flexShrink: 0 }} />
+          <CheckCircle2 size={16} style={{ color: "var(--cyan)", flexShrink: 0 }} />
           <span>You are running the latest version of NetTrack.</span>
         </div>
       )}

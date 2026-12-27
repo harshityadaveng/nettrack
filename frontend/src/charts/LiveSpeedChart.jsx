@@ -30,59 +30,56 @@ function CustomTooltip({ active, payload, label, unitMode }) {
   );
 }
 
-export default function LiveSpeedChart({ data = [], unitMode = "decimal" }) {
+export default function LiveSpeedChart({ data = [], unitMode = "decimal", height = 210 }) {
+  const maxBps = data.reduce(
+    (m, d) => Math.max(m, Number(d.download_bps) || 0, Number(d.upload_bps) || 0),
+    0
+  );
+  const niceMax = maxBps > 0 ? maxBps * 1.2 : 100_000;
+
   return (
-    <div style={{ width: "100%", height: 220 }}>
-      <ResponsiveContainer width="100%" height="100%">
-        <AreaChart data={data} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
-          <defs>
-            <linearGradient id="ntDlGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#4169E1" stopOpacity={0.34} />
-              <stop offset="100%" stopColor="#4169E1" stopOpacity={0.02} />
-            </linearGradient>
-            <linearGradient id="ntUlGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#7EA6F6" stopOpacity={0.22} />
-              <stop offset="100%" stopColor="#7EA6F6" stopOpacity={0.01} />
-            </linearGradient>
-          </defs>
-          <CartesianGrid stroke="#292A30" strokeDasharray="3 3" vertical={false} />
-          <XAxis
-            dataKey="ts"
-            stroke="#767882"
-            tick={{ fill: "#A6A6A6", fontSize: 11 }}
-            tickLine={false}
-            axisLine={false}
-            minTickGap={32}
-          />
-          <YAxis
-            stroke="#767882"
-            tick={{ fill: "#A6A6A6", fontSize: 11 }}
-            tickLine={false}
-            axisLine={false}
-            width={76}
-            tickFormatter={(v) => formatSpeed(v, unitMode)}
-          />
-          <Tooltip content={<CustomTooltip unitMode={unitMode} />} />
-          <Area
-            type="monotone"
-            dataKey="download_bps"
-            name="Download"
-            stroke="#4169E1"
-            strokeWidth={2}
-            fill="url(#ntDlGrad)"
-            isAnimationActive={false}
-          />
-          <Area
-            type="monotone"
-            dataKey="upload_bps"
-            name="Upload"
-            stroke="#7EA6F6"
-            strokeWidth={1.75}
-            fill="url(#ntUlGrad)"
-            isAnimationActive={false}
-          />
-        </AreaChart>
-      </ResponsiveContainer>
+    <div>
+      <div style={{ width: "100%", height }}>
+        <ResponsiveContainer width="100%" height="100%">
+          <AreaChart data={data} margin={{ top: 8, right: 2, left: 2, bottom: 2 }}>
+            <defs>
+              <linearGradient id="ntDlCyanGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#00D8F5" stopOpacity={0.2} />
+                <stop offset="100%" stopColor="#00D8F5" stopOpacity={0.01} />
+              </linearGradient>
+              <linearGradient id="ntUlMagGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#F238A8" stopOpacity={0.18} />
+                <stop offset="100%" stopColor="#F238A8" stopOpacity={0.01} />
+              </linearGradient>
+            </defs>
+            <CartesianGrid stroke="#1A1D23" vertical={false} />
+            <XAxis dataKey="ts" hide />
+            <YAxis domain={[0, niceMax]} hide />
+            <Tooltip content={<CustomTooltip unitMode={unitMode} />} />
+            <Area
+              type="monotone"
+              dataKey="download_bps"
+              name="Download"
+              stroke="#00D8F5"
+              strokeWidth={2}
+              fill="url(#ntDlCyanGrad)"
+              isAnimationActive={false}
+            />
+            <Area
+              type="monotone"
+              dataKey="upload_bps"
+              name="Upload"
+              stroke="#F238A8"
+              strokeWidth={2}
+              fill="url(#ntUlMagGrad)"
+              isAnimationActive={false}
+            />
+          </AreaChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="live-scale-caption">
+        Chart scale: 0 to {formatSpeed(niceMax, unitMode)}
+      </div>
     </div>
   );
 }
