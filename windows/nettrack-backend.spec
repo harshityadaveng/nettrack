@@ -25,6 +25,7 @@ a = Analysis(
         "version",
         "services",
         "services.alerts",
+        "services.announcement_svc",
         "services.collector",
         "services.exporter",
         "services.speedtest_svc",

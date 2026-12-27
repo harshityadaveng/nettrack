@@ -12,6 +12,26 @@ import { usePolling } from "./hooks/usePolling.js";
 const SNOW_PREF_KEY = "nettrack_winter_snow";
 const DISMISS_PREF_KEY = "nettrack_dismissed_announcement";
 
+function getBuiltinSeasonalAnnouncement() {
+  const now = new Date();
+  const iso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  if (iso >= "2026-12-20" && iso <= "2027-01-15") {
+    return {
+      active: true,
+      id: "new-year-2027",
+      theme: "winter",
+      badge: "2027",
+      title: "Happy New Year 2027!",
+      message: "Wishing you fast speeds, calm winters, and an amazing year ahead — thank you for using NetTrack.",
+      snow: true,
+      start_date: "2026-12-20",
+      end_date: "2027-01-15",
+      source: "builtin-ui",
+    };
+  }
+  return null;
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState(() => {
     const h = window.location.hash.replace("#", "").toLowerCase();
@@ -20,7 +40,7 @@ export default function App() {
   const [live, setLive] = useState(null);
   const [settings, setSettings] = useState(null);
   const [backendError, setBackendError] = useState("");
-  const [announcement, setAnnouncement] = useState(null);
+  const [announcement, setAnnouncement] = useState(() => getBuiltinSeasonalAnnouncement());
   const [snowEnabled, setSnowEnabled] = useState(() => {
     try {
       return localStorage.getItem(SNOW_PREF_KEY) !== "0";
@@ -44,8 +64,14 @@ export default function App() {
 
   const fetchAnnouncement = useCallback(() => {
     api.announcement()
-      .then((res) => setAnnouncement(res))
-      .catch(() => {});
+      .then((res) => {
+        if (res && typeof res.active === "boolean") {
+          setAnnouncement(res);
+        }
+      })
+      .catch(() => {
+        // keep built-in seasonal fallback if backend endpoint is unavailable
+      });
   }, []);
 
   useEffect(() => {

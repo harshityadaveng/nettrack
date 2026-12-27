@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, nativeTheme, shell } = require("electron");
+const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, nativeTheme, session, shell } = require("electron");
 const { spawn } = require("child_process");
 const http = require("http");
 const path = require("path");
@@ -365,7 +365,7 @@ function createMainWindow(hash = "") {
     }
   });
 
-  mainWindow.loadURL(`${DASHBOARD_URL}/${hash}`);
+  mainWindow.loadURL(`${DASHBOARD_URL}/?v=${encodeURIComponent(app.getVersion())}${hash}`);
   return mainWindow;
 }
 
@@ -376,7 +376,7 @@ function showMainWindow(hash = "") {
     return;
   }
   if (hash) {
-    mainWindow.loadURL(`${DASHBOARD_URL}/${hash}`);
+    mainWindow.loadURL(`${DASHBOARD_URL}/?v=${encodeURIComponent(app.getVersion())}${hash}`);
   }
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
@@ -395,6 +395,13 @@ ipcMain.handle("nettrack:quit", () => {
 ipcMain.handle("nettrack:open-data-folder", () => shell.openPath(getDataDir()));
 
 app.whenReady().then(async () => {
+  // Always clear stale Chromium HTTP cache so UI updates show immediately after upgrading
+  try {
+    await session.defaultSession.clearCache();
+  } catch {
+    // non-fatal
+  }
+
   // Create tray immediately so user sees NetTrack icon while backend starts
   tray = new Tray(loadTrayIcon(false));
   tray.setToolTip("NetTrack — Starting monitor…");
@@ -402,9 +409,25 @@ app.whenReady().then(async () => {
   tray.on("double-click", () => showMainWindow());
   rebuildTrayMenu();
 
-  // Only spawn backend if port 8000 isn't already running
-  const alreadyUp = await waitForBackend(500);
-  if (!alreadyUp) {
+  // Only reuse port 8000 backend if its version matches this Electron app
+  let needSpawn = true;
+  try {
+    const health = await httpGetJson("/api/health", 700);
+    if (health && health.status === "ok" && health.version === app.getVersion()) {
+      needSpawn = false;
+    } else if (health && health.status === "ok" && process.platform === "win32") {
+      // Stale backend from an older install — stop it so we serve the new bundled UI
+      spawn("taskkill", ["/IM", "nettrack-backend.exe", "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      await new Promise((r) => setTimeout(r, 600));
+    }
+  } catch {
+    needSpawn = true;
+  }
+
+  if (needSpawn) {
     startBackend();
     await waitForBackend(15000);
   }
