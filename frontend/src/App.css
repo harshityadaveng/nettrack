@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg-main: #101114;
   --bg-card: #191a20;
   --bg-secondary: #202127;
@@ -40,6 +41,19 @@ html, body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   min-height: 100vh;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .app-root {

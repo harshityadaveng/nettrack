@@ -1,8 +1,10 @@
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, shell } = require("electron");
+const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, nativeTheme, shell } = require("electron");
 const { spawn } = require("child_process");
 const http = require("http");
 const path = require("path");
 const fs = require("fs");
+
+nativeTheme.themeSource = "dark";
 
 const HOST = process.env.NETTRACK_HOST || "127.0.0.1";
 const PORT = Number(process.env.NETTRACK_PORT || "8000");

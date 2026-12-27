@@ -1,7 +1,7 @@
 {
   "name": "nettrack-desktop",
   "productName": "NetTrack",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "NetTrack — Local Windows Network Data Monitor (Electron Desktop App)",
   "main": "main.js",
   "private": true,
