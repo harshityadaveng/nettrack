@@ -18,11 +18,12 @@ function getBuiltinSeasonalAnnouncement() {
   if (iso >= "2026-12-20" && iso <= "2027-01-15") {
     return {
       active: true,
-      id: "new-year-2027",
+      id: "new-year-2027-card",
       theme: "winter",
       badge: "2027",
-      title: "Happy New Year 2027!",
-      message: "Wishing you fast speeds, calm winters, and an amazing year ahead — thank you for using NetTrack.",
+      title: "🎉 Happy New Year 2027!",
+      message: "Wishing you fast speeds and an amazing year ahead! 💙",
+      signature: "Thanks for Using NetTrack — Team NetTrack",
       snow: true,
       start_date: "2026-12-20",
       end_date: "2027-01-15",

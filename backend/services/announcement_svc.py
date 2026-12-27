@@ -19,12 +19,13 @@ ANNOUNCEMENT_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/announ
 CACHE_TTL_SECONDS = 1800
 
 DEFAULT_SEASONAL = {
-    "id": "new-year-2027",
+    "id": "new-year-2027-card",
     "enabled": True,
     "theme": "winter",
     "badge": "2027",
-    "title": "Happy New Year 2027!",
-    "message": "Wishing you fast speeds, calm winters, and an amazing year ahead — thank you for using NetTrack.",
+    "title": "🎉 Happy New Year 2027!",
+    "message": "Wishing you fast speeds and an amazing year ahead! 💙 Thanks for Using NetTrack — Team NetTrack",
+    "signature": "Thanks for Using NetTrack — Team NetTrack",
     "start_date": "2026-12-20",
     "end_date": "2027-01-15",
     "snow": True,
@@ -67,6 +68,7 @@ def _normalize(raw: dict | None, source: str) -> dict:
         "badge": _sanitize_text(raw.get("badge"), 16),
         "title": title,
         "message": _sanitize_text(raw.get("message"), 240),
+        "signature": _sanitize_text(raw.get("signature"), 120),
         "snow": bool(raw.get("snow", theme == "winter")),
         "start_date": start_date,
         "end_date": end_date,
