@@ -1,11 +1,12 @@
-; Inno Setup Script — Builds NetTrack-Setup.exe (Windows 10/11 Installer)
-; Compile with: iscc windows\installer.iss (after dist\NetTrack.exe is built)
+; Inno Setup Script — Builds NetTrack-Setup.exe (Electron Desktop App Installer)
+; Wraps electron\dist\win-unpacked\* so existing v1.0.6 users seamlessly auto-update
+; with the exact same AppId and /SILENT Inno Setup flags.
 
 #define MyAppName "NetTrack"
-#define MyAppVersion "1.0.6"
+#define MyAppVersion "1.0.7"
 #define MyAppPublisher "NetTrack"
 #define MyAppExeName "NetTrack.exe"
-#define MyAppIconName "NetTrack-icon-v104.ico"
+#define MyAppIconName "NetTrack-icon-v107.ico"
 
 [Setup]
 AppId={{8D6B4F31-9C4A-4B21-A531-7F8B6D2E4101}
@@ -25,7 +26,6 @@ SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-AppMutex=Local\NetTrackSingleInstanceMutex
 CloseApplications=yes
 ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=yes
@@ -39,9 +39,10 @@ Name: "autostart"; Description: "Start NetTrack automatically in the background 
 
 [InstallDelete]
 Type: files; Name: "{app}\NetTrack.ico"
+Type: files; Name: "{app}\NetTrack-icon-v104.ico"
 
 [Files]
-Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\electron\dist\win-unpacked\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "NetTrack.ico"; DestDir: "{app}"; DestName: "{#MyAppIconName}"; Flags: ignoreversion
 
 [Icons]
@@ -50,7 +51,7 @@ Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppIconName}"; IconIndex: 0; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "NetTrack"; ValueData: """{app}\{#MyAppExeName}"" --no-browser"; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "NetTrack"; ValueData: """{app}\{#MyAppExeName}"" --hidden"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
 Filename: "{sys}\ie4uinit.exe"; Parameters: "-show"; Flags: runhidden nowait
@@ -59,3 +60,24 @@ Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: WizardSilent
 
 [UninstallDelete]
 Type: files; Name: "{localappdata}\NetTrack\nettrack.log"
+
+[Code]
+procedure CloseRunningNetTrack();
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM NetTrack.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM nettrack-backend.exe /T /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  CloseRunningNetTrack();
+  Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  CloseRunningNetTrack();
+  Result := True;
+end;

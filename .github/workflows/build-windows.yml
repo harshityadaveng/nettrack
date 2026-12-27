@@ -1,4 +1,4 @@
-name: Build Windows Executable & Installer
+name: Build Electron Windows App & Installer
 
 on:
   workflow_dispatch:
@@ -31,13 +31,19 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Python dependencies & PyInstaller
+      - name: Install Python backend dependencies & PyInstaller
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r backend/requirements.txt pyinstaller pystray Pillow
+          python -m pip install -r backend/requirements.txt pyinstaller
 
-      - name: Build portable NetTrack.exe
-        run: python -m PyInstaller --clean --noconfirm windows/nettrack.spec
+      - name: Build headless nettrack-backend.exe
+        run: python -m PyInstaller --clean --noconfirm --distpath dist-backend windows/nettrack-backend.spec
+
+      - name: Install Electron dependencies & package Windows app
+        working-directory: electron
+        run: |
+          npm install
+          npm run dist:dir
 
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
@@ -64,28 +70,21 @@ jobs:
       - name: Upload NetTrack-Setup.exe artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NetTrack-Setup-Installer
+          name: NetTrack-Electron-Setup
           path: dist/NetTrack-Setup.exe
           if-no-files-found: error
 
-      - name: Upload portable NetTrack.exe artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: NetTrack-Portable-exe
-          path: dist/NetTrack.exe
-          if-no-files-found: error
-
-      - name: Publish GitHub Release
+      - name: Publish GitHub Release v1.0.7
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "v1.0.6"
+          $tag = "v1.0.7"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag dist/NetTrack-Setup.exe dist/NetTrack.exe --clobber
+            gh release upload $tag dist/NetTrack-Setup.exe --clobber
           } else {
-            gh release create $tag dist/NetTrack-Setup.exe dist/NetTrack.exe `
-              --title "NetTrack v1.0.6 — Reliable Auto-Updater + Speedometer" `
-              --notes 'Adds a rate-limit-free GitHub redirect fallback when api.github.com returns HTTP 403 on shared ISP IPs, checks every 15 minutes in the background, and auto-checks when opening Settings. Includes the live animated speedometer speed test.'
+            gh release create $tag dist/NetTrack-Setup.exe `
+              --title "NetTrack v1.0.7 — Native Electron Desktop App" `
+              --notes 'Moves NetTrack to a true native Electron desktop app with its own dark window, native Windows system tray (live speed, today & monthly usage tooltip), matching taskbar & desktop shortcut icon, and zero Edge/Chrome dependency. Keeps the v1.0.6 UI, live speedometer, silent background monitoring, and built-in auto-updater.'
           }

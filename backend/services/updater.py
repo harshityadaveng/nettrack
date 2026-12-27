@@ -342,9 +342,11 @@ class AutoUpdater:
                 self._state["error"] = f"Could not launch installer: {exc}"
                 return dict(self._state)
 
-        # Give HTTP response a moment to flush, then gracefully stop the running app
+        # Give HTTP response (and Electron tray poll) time to observe "installing" before exiting
+        delay_s = 3.2 if os.environ.get("NETTRACK_MANAGED_BY_ELECTRON") == "1" else 0.8
+
         def _exit_soon() -> None:
-            time.sleep(0.8)
+            time.sleep(delay_s)
             if self.on_before_install:
                 self.on_before_install()
 

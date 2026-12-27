@@ -10,11 +10,14 @@ backend/data/*.db
 backend/data/*.db-wal
 backend/data/*.db-shm
 
-# Node / Vite
+# Node / Vite / Electron
 frontend/node_modules/
 frontend/dist/
+electron/node_modules/
+electron/dist/
 
 # PyInstaller build output
 build/
 dist/
+dist-backend/
 *.log
