@@ -8,6 +8,7 @@ import Network from "./pages/Network.jsx";
 import Settings from "./pages/Settings.jsx";
 import { api } from "./services/api.js";
 import { usePolling } from "./hooks/usePolling.js";
+import { useHotUpdate } from "./hooks/useHotUpdate.js";
 
 const SNOW_PREF_KEY = "nettrack_winter_snow";
 const DISMISS_PREF_KEY = "nettrack_dismissed_announcement";
@@ -41,6 +42,7 @@ export default function App() {
   const [live, setLive] = useState(null);
   const [settings, setSettings] = useState(null);
   const [backendError, setBackendError] = useState("");
+  const { hotUpdate, updateNotification, dismissNotification } = useHotUpdate();
   const [announcement, setAnnouncement] = useState(() => getBuiltinSeasonalAnnouncement());
   const [snowEnabled, setSnowEnabled] = useState(() => {
     try {
@@ -103,7 +105,8 @@ export default function App() {
     }
   };
 
-  const hasSeasonal = Boolean(announcement?.active);
+  const bannerFlag = hotUpdate?.featureFlags?.showSeasonalBanner;
+  const hasSeasonal = Boolean(announcement?.active) && bannerFlag !== false;
   const bannerVisible = hasSeasonal && dismissedId !== announcement?.id;
   const showSnow = Boolean(bannerVisible && announcement?.snow && snowEnabled);
 
@@ -144,6 +147,17 @@ export default function App() {
     }
   };
 
+  const effectiveAnnouncement =
+    announcement && hotUpdate?.texts
+      ? {
+          ...announcement,
+          title: hotUpdate.texts.bannerTitle || announcement.title,
+          message: hotUpdate.texts.bannerMessage || announcement.message,
+          signature: hotUpdate.texts.bannerSignature || announcement.signature,
+          badge: hotUpdate.texts.bannerBadge || announcement.badge,
+        }
+      : announcement;
+
   return (
     <div className={`app-root ${bannerVisible ? "has-winter-theme" : ""}`}>
       <WinterSnowfall enabled={showSnow} />
@@ -161,9 +175,34 @@ export default function App() {
       />
 
       <main className="page-container">
+        {updateNotification && (
+          <div className="notice-banner" role="status" style={{ justifyContent: "space-between", alignItems: "center" }}>
+            <div className="notice-body">
+              <div>
+                <div className="notice-text" style={{ fontWeight: 600 }}>
+                  {updateNotification.title}
+                </div>
+                {updateNotification.message && (
+                  <div className="notice-sub">{updateNotification.message}</div>
+                )}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+              {updateNotification.type === "major-available" && (
+                <button type="button" className="btn btn-primary" onClick={() => setActiveTab("settings")}>
+                  Review Update
+                </button>
+              )}
+              <button type="button" className="btn btn-ghost" onClick={dismissNotification}>
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
         {bannerVisible && (
           <FestiveBanner
-            announcement={announcement}
+            announcement={effectiveAnnouncement}
             snowEnabled={snowEnabled}
             onToggleSnow={handleToggleSnow}
             onDismiss={handleDismissAnnouncement}

@@ -3,6 +3,7 @@ import { Bell, Check, Trash2 } from "lucide-react";
 import { api } from "../services/api.js";
 import { formatBytes } from "../utils/format.js";
 import UpdateCard from "../components/UpdateCard.jsx";
+import WidgetSettingsCard from "../components/WidgetSettingsCard.jsx";
 
 export default function Settings({ settings, onSettingsUpdated }) {
   const [form, setForm] = useState(settings || {});
@@ -10,82 +11,10 @@ export default function Settings({ settings, onSettingsUpdated }) {
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
   const [error, setError] = useState("");
-  const desktopBridge = typeof window !== "undefined" ? window.nettrackDesktop : null;
-  const [widgetConfig, setWidgetConfig] = useState({
-    enabled: false,
-    width: 380,
-    height: 66,
-    opacity: 1.0,
-    locked: false,
-    alwaysOnTop: true,
-    presets: [
-      { id: "sm", label: "Small", width: 280, height: 48 },
-      { id: "md", label: "Medium", width: 380, height: 66 },
-      { id: "lg", label: "Large", width: 480, height: 82 },
-    ],
-  });
 
   useEffect(() => {
     if (settings) setForm(settings);
   }, [settings]);
-
-  useEffect(() => {
-    if (!desktopBridge) return undefined;
-    let active = true;
-    const loadCfg = async () => {
-      try {
-        if (desktopBridge.getWidgetConfig) {
-          const cfg = await desktopBridge.getWidgetConfig();
-          if (active && cfg) setWidgetConfig((prev) => ({ ...prev, ...cfg }));
-        } else if (desktopBridge.getWidgetEnabled) {
-          const val = await desktopBridge.getWidgetEnabled();
-          if (active) setWidgetConfig((prev) => ({ ...prev, enabled: Boolean(val) }));
-        }
-      } catch {
-        // ignore
-      }
-    };
-    loadCfg();
-
-    const unsubEnabled = desktopBridge.onWidgetChanged?.((val) => {
-      if (active) setWidgetConfig((prev) => ({ ...prev, enabled: Boolean(val) }));
-    });
-    const unsubConfig = desktopBridge.onWidgetConfigChanged?.((cfg) => {
-      if (active && cfg) setWidgetConfig((prev) => ({ ...prev, ...cfg }));
-    });
-    return () => {
-      active = false;
-      unsubEnabled?.();
-      unsubConfig?.();
-    };
-  }, [desktopBridge]);
-
-  const handleUpdateWidget = async (patch) => {
-    if (!desktopBridge) return;
-    setWidgetConfig((prev) => ({ ...prev, ...patch }));
-    try {
-      if (desktopBridge.updateWidgetConfig) {
-        const saved = await desktopBridge.updateWidgetConfig(patch);
-        if (saved) setWidgetConfig((prev) => ({ ...prev, ...saved }));
-      } else if (patch.enabled !== undefined && desktopBridge.setWidgetEnabled) {
-        const val = await desktopBridge.setWidgetEnabled(patch.enabled);
-        setWidgetConfig((prev) => ({ ...prev, enabled: Boolean(val) }));
-      }
-    } catch (err) {
-      setError(err.message || "Could not update floating speed widget.");
-    }
-  };
-
-  const handleResetWidgetPos = async () => {
-    if (!desktopBridge?.resetWidgetPosition) return;
-    try {
-      await desktopBridge.resetWidgetPosition();
-      setSavedMsg("Widget position reset.");
-      setTimeout(() => setSavedMsg(""), 2200);
-    } catch (err) {
-      setError(err.message || "Could not reset widget position.");
-    }
-  };
 
   const loadAlerts = async () => {
     try {
@@ -293,127 +222,13 @@ export default function Settings({ settings, onSettingsUpdated }) {
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <UpdateCard unitMode={unitMode} />
 
-          <section className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            <div className="card-head" style={{ marginBottom: 0 }}>
-              <div>
-                <h2 className="card-title">Floating speed widget</h2>
-                <p className="card-sub">
-                  {desktopBridge
-                    ? `${widgetConfig.width} × ${widgetConfig.height} px · Drag right edge or corner to resize`
-                    : "Available in the NetTrack desktop app"}
-                </p>
-              </div>
-              <label
-                className="toggle-switch"
-                style={!desktopBridge ? { opacity: 0.5, cursor: "not-allowed" } : undefined}
-              >
-                <input
-                  type="checkbox"
-                  checked={Boolean(widgetConfig.enabled)}
-                  disabled={!desktopBridge}
-                  onChange={(e) => handleUpdateWidget({ enabled: e.target.checked })}
-                />
-                <span className="toggle-slider" style={!desktopBridge ? { cursor: "not-allowed" } : undefined} />
-              </label>
-            </div>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: 12, opacity: desktopBridge ? 1 : 0.55 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-                <span style={{ fontSize: 12.5, fontWeight: 550 }}>Size preset</span>
-                <div className="segmented" role="group" aria-label="Widget size preset">
-                  {(widgetConfig.presets || [
-                    { id: "sm", label: "Small", width: 280, height: 48 },
-                    { id: "md", label: "Medium", width: 380, height: 66 },
-                    { id: "lg", label: "Large", width: 480, height: 82 },
-                  ]).map((preset) => {
-                    const active =
-                      Math.abs(widgetConfig.width - preset.width) <= 2 &&
-                      Math.abs(widgetConfig.height - preset.height) <= 2;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        className={`seg-btn ${active ? "active" : ""}`}
-                        disabled={!desktopBridge}
-                        onClick={() => handleUpdateWidget({ width: preset.width, height: preset.height })}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5 }}>
-                  <span style={{ fontWeight: 550 }}>Opacity</span>
-                  <span className="mono text-muted">{Math.round((widgetConfig.opacity ?? 1) * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  min="45"
-                  max="100"
-                  step="5"
-                  disabled={!desktopBridge}
-                  value={Math.round((widgetConfig.opacity ?? 1) * 100)}
-                  onChange={(e) => handleUpdateWidget({ opacity: Number(e.target.value) / 100 })}
-                  style={{ accentColor: "#4169E1", width: "100%", cursor: desktopBridge ? "pointer" : "not-allowed" }}
-                />
-              </label>
-
-              <div className="toggle-row" style={{ padding: "8px 12px" }}>
-                <div>
-                  <div style={{ fontWeight: 550, fontSize: 12.5 }}>Lock position &amp; size</div>
-                  <div style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>Prevent accidental dragging or resizing</div>
-                </div>
-                <label
-                  className="toggle-switch"
-                  style={!desktopBridge ? { opacity: 0.5, cursor: "not-allowed" } : undefined}
-                >
-                  <input
-                    type="checkbox"
-                    checked={Boolean(widgetConfig.locked)}
-                    disabled={!desktopBridge}
-                    onChange={(e) => handleUpdateWidget({ locked: e.target.checked })}
-                  />
-                  <span className="toggle-slider" style={!desktopBridge ? { cursor: "not-allowed" } : undefined} />
-                </label>
-              </div>
-
-              <div className="toggle-row" style={{ padding: "8px 12px" }}>
-                <div>
-                  <div style={{ fontWeight: 550, fontSize: 12.5 }}>Always on top</div>
-                  <div style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>Stay visible above windows and taskbar</div>
-                </div>
-                <label
-                  className="toggle-switch"
-                  style={!desktopBridge ? { opacity: 0.5, cursor: "not-allowed" } : undefined}
-                >
-                  <input
-                    type="checkbox"
-                    checked={widgetConfig.alwaysOnTop !== false}
-                    disabled={!desktopBridge}
-                    onChange={(e) => handleUpdateWidget({ alwaysOnTop: e.target.checked })}
-                  />
-                  <span className="toggle-slider" style={!desktopBridge ? { cursor: "not-allowed" } : undefined} />
-                </label>
-              </div>
-
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <span style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
-                  Right-click widget for quick options · Ctrl + scroll to resize
-                </span>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={!desktopBridge}
-                  onClick={handleResetWidgetPos}
-                >
-                  Reset position
-                </button>
-              </div>
-            </div>
-          </section>
+          <WidgetSettingsCard
+            onError={setError}
+            onNotice={(msg) => {
+              setSavedMsg(msg);
+              setTimeout(() => setSavedMsg(""), 2500);
+            }}
+          />
 
           <section className="card">
             <div className="card-head">

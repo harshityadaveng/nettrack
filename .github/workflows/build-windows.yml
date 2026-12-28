@@ -74,17 +74,17 @@ jobs:
           path: dist/NetTrack-Setup.exe
           if-no-files-found: error
 
-      - name: Publish GitHub Release v1.0.13
+      - name: Publish GitHub Release v1.0.14
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "v1.0.13"
+          $tag = "v1.0.14"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag dist/NetTrack-Setup.exe --clobber
           } else {
             gh release create $tag dist/NetTrack-Setup.exe `
-              --title "NetTrack v1.0.13 — Minimal Floating Speed Widget" `
-              --notes 'Adds a lightweight, always-on-top pill-shaped floating internet speed widget (blue download / emerald upload) in its own separate Electron window. Features taskbar-aware bottom-left positioning, drag & saved position, click to open dashboard, right-click menu (Open NetTrack / Hide Widget / Exit NetTrack), tray & Settings toggles, and a single shared 1s/2s poll with zero duplicate monitoring processes.'
+              --title "NetTrack v1.0.14 — Glass Speed Widget, Visibility Fix & Smart Updates" `
+              --notes 'Upgrades the floating speed widget with 6 glass themes (Apple Glass, Clear Glass, Midnight, Frosted Light, Minimal Dark, Custom), 4 size presets (Extra Small 240x44 to Large 480x78), free drag/input resizing (220x40 to 700x120), transparency/blur/radius/border/shadow controls, 4 corner position presets, position locking, auto-hide when idle, refresh interval, and multi-monitor support. Fixes widget disappearing bugs (Alt+F4 close, Win+D minimize, unexpected hide, sleep/resume, Alt+Tab z-order) without stealing focus, removes the double outer border artifact, and adds the two-level Smart Update System (signed remote minor hot updates + Update Preferences, history, rollback, and electron-updater support).'
           }

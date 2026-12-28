@@ -4,6 +4,8 @@ const http = require("http");
 const path = require("path");
 const fs = require("fs");
 const { createWidgetManager } = require("./widget");
+const { createSmartUpdater } = require("./smartUpdater");
+const { createMajorUpdater } = require("./majorUpdater");
 
 nativeTheme.themeSource = "dark";
 
@@ -17,6 +19,8 @@ let backendProc = null;
 let pollTimer = null;
 let currentPollIntervalMs = 0;
 let widgetManager = null;
+let smartUpdater = null;
+let majorUpdater = null;
 let isSystemSuspended = false;
 let isQuitting = false;
 let isInstallingUpdate = false;
@@ -135,6 +139,44 @@ function httpPostJson(urlPath, payload) {
         resolve(res.statusCode);
       }
     );
+    req.on("error", reject);
+    req.write(body);
+    req.end();
+  });
+}
+
+function httpPostJsonWithBody(urlPath, payload, timeoutMs = 8000) {
+  return new Promise((resolve, reject) => {
+    const body = JSON.stringify(payload || {});
+    const req = http.request(
+      {
+        host: HOST,
+        port: PORT,
+        path: urlPath,
+        method: "POST",
+        timeout: timeoutMs,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(body),
+        },
+      },
+      (res) => {
+        let raw = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => (raw += chunk));
+        res.on("end", () => {
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            return reject(new Error(`HTTP ${res.statusCode}`));
+          }
+          try {
+            resolve(raw ? JSON.parse(raw) : {});
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error("timeout")));
     req.on("error", reject);
     req.write(body);
     req.end();
@@ -292,7 +334,9 @@ function syncPollTimer() {
     currentPollIntervalMs = 0;
     return;
   }
-  const desiredMs = widgetManager && widgetManager.isEnabled() ? 1000 : 2000;
+  const desiredMs = widgetManager && widgetManager.isEnabled()
+    ? widgetManager.getRefreshIntervalMs()
+    : 2000;
   if (pollTimer && currentPollIntervalMs === desiredMs) {
     return;
   }
@@ -471,6 +515,89 @@ ipcMain.handle("nettrack:reset-widget-position", (event) => {
   }
   return widgetManager ? widgetManager.resetPosition() : null;
 });
+ipcMain.handle("nettrack:reset-widget-size", (event) => {
+  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
+    return null;
+  }
+  return widgetManager ? widgetManager.resetSize() : null;
+});
+ipcMain.handle("nettrack:get-launch-with-windows", (event) => {
+  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
+    return false;
+  }
+  try {
+    return Boolean(app.getLoginItemSettings().openAtLogin);
+  } catch {
+    return false;
+  }
+});
+ipcMain.handle("nettrack:set-launch-with-windows", (event, enabled) => {
+  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
+    return false;
+  }
+  try {
+    app.setLoginItemSettings({ openAtLogin: Boolean(enabled), args: ["--hidden"] });
+    rebuildTrayMenu();
+    return Boolean(app.getLoginItemSettings().openAtLogin);
+  } catch {
+    return false;
+  }
+});
+
+function isMainSender(event) {
+  return !mainWindow || mainWindow.isDestroyed() || event.sender === mainWindow.webContents;
+}
+
+ipcMain.handle("smart-update:get-status", (event) => {
+  if (!isMainSender(event)) return null;
+  return smartUpdater
+    ? { ...smartUpdater.getStatus(), major: majorUpdater ? majorUpdater.getStatus() : null }
+    : null;
+});
+ipcMain.handle("smart-update:update-preferences", (event, patch) => {
+  if (!isMainSender(event) || !smartUpdater) return null;
+  const st = smartUpdater.updatePreferences(patch);
+  return { ...st, major: majorUpdater ? majorUpdater.getStatus() : null };
+});
+ipcMain.handle("smart-update:check", async (event, manual) => {
+  if (!isMainSender(event) || !smartUpdater) return null;
+  const hotResult = await smartUpdater.checkForUpdates({ manual: Boolean(manual) });
+  // Check major updates alongside manual checks (or when auto-check is enabled)
+  if (majorUpdater && (manual || smartUpdater.getStatus().preferences.autoCheckUpdates)) {
+    const majorSt = await majorUpdater.checkForUpdates(Boolean(manual));
+    if (majorSt?.updateAvailable && majorSt.latestVersion && smartUpdater.getStatus().preferences.majorUpdateNotifications) {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("smart-update:notification", {
+          type: "major-available",
+          title: `NetTrack v${majorSt.latestVersion} available`,
+          message: "Open Settings to review release notes and choose Update Now.",
+        });
+      }
+    }
+  }
+  return { ...hotResult, status: { ...smartUpdater.getStatus(), major: majorUpdater ? majorUpdater.getStatus() : null } };
+});
+ipcMain.handle("smart-update:rollback", (event) => {
+  if (!isMainSender(event) || !smartUpdater) return null;
+  const res = smartUpdater.rollbackHotUpdate();
+  return { ...res, status: { ...smartUpdater.getStatus(), major: majorUpdater ? majorUpdater.getStatus() : null } };
+});
+ipcMain.handle("smart-update:get-payload", (event) => {
+  if (!isMainSender(event) || !smartUpdater) return null;
+  return smartUpdater.getActiveHotPayload();
+});
+ipcMain.handle("smart-update:get-asset", (event, relPath) => {
+  if (!isMainSender(event) || !smartUpdater) return null;
+  return smartUpdater.getActiveAssetDataUrl(relPath);
+});
+ipcMain.handle("smart-update:major-download", async (event) => {
+  if (!isMainSender(event) || !majorUpdater) return null;
+  return majorUpdater.downloadUpdate();
+});
+ipcMain.handle("smart-update:major-install", async (event) => {
+  if (!isMainSender(event) || !majorUpdater) return null;
+  return majorUpdater.installUpdate();
+});
 
 app.whenReady().then(async () => {
   // Always clear stale Chromium HTTP cache so UI updates show immediately after upgrading
@@ -479,6 +606,56 @@ app.whenReady().then(async () => {
   } catch {
     // non-fatal
   }
+
+  smartUpdater = createSmartUpdater({
+    dataDir: getDataDir(),
+    appVersion: app.getVersion(),
+    onHotUpdateApplied: (payload) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("smart-update:hot-applied", payload);
+      }
+      widgetManager?.applyHotTheme({
+        widgetCss: payload?.widgetCss || "",
+        widgetTheme: payload?.widgetTheme || {},
+      });
+    },
+    onNotification: (note) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("smart-update:notification", note);
+      }
+    },
+    onStatusChange: (st) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("smart-update:status", {
+          ...st,
+          major: majorUpdater ? majorUpdater.getStatus() : null,
+        });
+      }
+    },
+  });
+
+  majorUpdater = createMajorUpdater({
+    isPackaged: app.isPackaged,
+    appVersion: app.getVersion(),
+    backendFallback: {
+      check: (force) => httpGetJson(`/api/update/check?force=${force ? "true" : "false"}`, 8000),
+      download: () => httpPostJsonWithBody("/api/update/download", {}),
+      install: () => httpPostJsonWithBody("/api/update/install", {}),
+    },
+    recordHistory: (entry) => smartUpdater?.recordHistory(entry),
+    onStatusChange: () => {
+      if (mainWindow && !mainWindow.isDestroyed() && smartUpdater) {
+        mainWindow.webContents.send("smart-update:status", {
+          ...smartUpdater.getStatus(),
+          major: majorUpdater.getStatus(),
+        });
+      }
+    },
+    onBeforeQuitAndInstall: () => {
+      isInstallingUpdate = true;
+      isQuitting = true;
+    },
+  });
 
   widgetManager = createWidgetManager({
     isPackaged: app.isPackaged,
@@ -499,21 +676,28 @@ app.whenReady().then(async () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("nettrack:widget-config-changed", cfg);
       }
+      syncPollTimer();
     },
   });
 
-  // Pause polling while Windows sleeps to save CPU and battery; resume cleanly on wake
+  // Pause polling & update checks while Windows sleeps to save CPU and battery; resume cleanly on wake
   powerMonitor.on("suspend", () => {
     isSystemSuspended = true;
+    smartUpdater?.pause();
+    widgetManager?.onSystemSuspend();
     syncPollTimer();
   });
   powerMonitor.on("resume", () => {
     isSystemSuspended = false;
+    smartUpdater?.resume();
+    widgetManager?.onSystemResume();
     refreshTrayStats();
     syncPollTimer();
   });
   powerMonitor.on("unlock-screen", () => {
     isSystemSuspended = false;
+    smartUpdater?.resume();
+    widgetManager?.onSystemResume();
     refreshTrayStats();
     syncPollTimer();
   });
@@ -549,9 +733,16 @@ app.whenReady().then(async () => {
   }
 
   createMainWindow();
+  const initialHotPayload = smartUpdater.getActiveHotPayload();
+  widgetManager.applyHotTheme({
+    widgetCss: initialHotPayload?.widgetCss || "",
+    widgetTheme: initialHotPayload?.widgetTheme || {},
+  });
   widgetManager.startIfEnabled();
   await refreshTrayStats();
   syncPollTimer();
+  // Background update check starts 12s after launch so local app & monitoring start instantaneously
+  smartUpdater.start();
 });
 
 app.on("window-all-closed", (event) => {
@@ -563,6 +754,7 @@ app.on("window-all-closed", (event) => {
 
 app.on("before-quit", () => {
   isQuitting = true;
+  smartUpdater?.stop();
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;

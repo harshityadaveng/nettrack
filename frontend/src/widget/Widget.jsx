@@ -39,21 +39,63 @@ function UploadArrow() {
 }
 
 function getViewportSize() {
-  if (typeof window === "undefined") return { width: 380, height: 66 };
-  const w = Number(window.innerWidth) || 380;
-  const h = Number(window.innerHeight) || 66;
-  return { width: w, height: h };
+  if (typeof window === "undefined") return { width: 400, height: 68 };
+  return {
+    width: Number(window.innerWidth) || 400,
+    height: Number(window.innerHeight) || 68,
+  };
 }
+
+const DEFAULT_THEME = {
+  id: "apple-glass",
+  isLight: false,
+  bgRgba: "rgba(15, 22, 36, 0.74)",
+  bgSolidHex: "#0f1624",
+  blur: 20,
+  showBorder: true,
+  borderRgba: "rgba(255, 255, 255, 0.22)",
+  showShadow: true,
+  shadowIntensity: 0.42,
+  cornerRadius: 999,
+  downloadColor: "#38a3ff",
+  uploadColor: "#28e0a0",
+  textColor: "#ffffff",
+  unitColor: "rgba(255, 255, 255, 0.68)",
+  dividerColor: "rgba(255, 255, 255, 0.24)",
+  glow: true,
+};
 
 export default function Widget() {
   const [speed, setSpeed] = useState({ download_bps: 0, upload_bps: 0 });
+  const [hotTheme, setHotTheme] = useState({ widgetCss: "", widgetTheme: {} });
   const [config, setConfig] = useState(() => {
     const vp = getViewportSize();
-    return { width: vp.width, height: vp.height, locked: false, opacity: 1.0 };
+    return {
+      width: vp.width,
+      height: vp.height,
+      locked: false,
+      theme: "apple-glass",
+      resolvedTheme: DEFAULT_THEME,
+    };
   });
 
   const actionRef = useRef(null); // null | "drag" | "resize"
   const rafRef = useRef(null);
+
+  useEffect(() => {
+    let styleEl = document.getElementById("nettrack-hot-widget-style");
+    const css = typeof hotTheme?.widgetCss === "string" ? hotTheme.widgetCss : "";
+    if (!css) {
+      styleEl?.remove();
+      return;
+    }
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      styleEl.id = "nettrack-hot-widget-style";
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = css;
+  }, [hotTheme?.widgetCss]);
 
   useEffect(() => {
     const bridge = window.nettrackWidget;
@@ -69,32 +111,20 @@ export default function Widget() {
     }
 
     let active = true;
-    bridge
-      .getInitialSpeed()
-      .then((initial) => {
-        if (active && initial) setSpeed(initial);
-      })
-      .catch(() => {});
+    bridge.getInitialSpeed().then((initial) => active && initial && setSpeed(initial)).catch(() => {});
+    bridge.getConfig?.().then((cfg) => active && cfg && setConfig((prev) => ({ ...prev, ...cfg }))).catch(() => {});
+    bridge.getHotTheme?.().then((t) => active && t && setHotTheme(t)).catch(() => {});
 
-    bridge
-      .getConfig?.()
-      .then((initialCfg) => {
-        if (active && initialCfg) setConfig(initialCfg);
-      })
-      .catch(() => {});
-
-    const unsubSpeed = bridge.onSpeed((next) => {
-      if (active && next) setSpeed(next);
-    });
-    const unsubConfig = bridge.onConfig?.((nextCfg) => {
-      if (active && nextCfg) setConfig(nextCfg);
-    });
+    const unsubSpeed = bridge.onSpeed((next) => active && next && setSpeed(next));
+    const unsubConfig = bridge.onConfig?.((cfg) => active && cfg && setConfig((prev) => ({ ...prev, ...cfg })));
+    const unsubTheme = bridge.onHotTheme?.((t) => active && t && setHotTheme(t));
 
     return () => {
       active = false;
       window.removeEventListener("resize", handleWindowResize);
       unsubSpeed?.();
       unsubConfig?.();
+      unsubTheme?.();
       if (rafRef.current) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
@@ -125,7 +155,7 @@ export default function Widget() {
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
-      // ignore if capture unavailable
+      // ignore
     }
     if (!config.locked) {
       bridge.dragStart().catch(() => {});
@@ -136,9 +166,7 @@ export default function Widget() {
     if (actionRef.current !== "drag" || config.locked) return;
     const bridge = window.nettrackWidget;
     if (!bridge) return;
-    scheduleMove(() => {
-      bridge.dragMove().catch(() => {});
-    });
+    scheduleMove(() => bridge.dragMove().catch(() => {}));
   };
 
   const finishPillPointer = async (e, allowClick) => {
@@ -156,12 +184,9 @@ export default function Widget() {
     if (!bridge) return;
 
     if (config.locked) {
-      if (allowClick) {
-        bridge.openDashboard().catch(() => {});
-      }
+      if (allowClick) bridge.openDashboard().catch(() => {});
       return;
     }
-
     try {
       const res = await bridge.dragEnd();
       if (allowClick && !res?.wasDrag) {
@@ -190,9 +215,7 @@ export default function Widget() {
     if (actionRef.current !== "resize" || config.locked) return;
     const bridge = window.nettrackWidget;
     if (!bridge?.resizeMove) return;
-    scheduleMove(() => {
-      bridge.resizeMove().catch(() => {});
-    });
+    scheduleMove(() => bridge.resizeMove().catch(() => {}));
   };
 
   const finishResizePointer = (e) => {
@@ -210,12 +233,6 @@ export default function Widget() {
     window.nettrackWidget?.resizeEnd?.().catch(() => {});
   };
 
-  const handleWheel = (e) => {
-    if (!e.ctrlKey || config.locked) return;
-    e.preventDefault();
-    window.nettrackWidget?.stepSize?.(e.deltaY < 0 ? 1 : -1).catch(() => {});
-  };
-
   const handleContextMenu = (e) => {
     e.preventDefault();
     window.nettrackWidget?.showContextMenu().catch(() => {});
@@ -224,24 +241,53 @@ export default function Widget() {
   const dl = splitSpeed(speed.download_bps);
   const ul = splitSpeed(speed.upload_bps);
 
-  // Proportional visual scale derived from actual widget dimensions
-  const widthScale = config.width / 380;
-  const heightScale = config.height / 66;
-  const scale = Math.max(0.58, Math.min(1.6, Math.min(widthScale, heightScale)));
+  // Proportional scaling with safe lower bound so digits never crop at 220x40
+  const widthScale = config.width / 400;
+  const heightScale = config.height / 68;
+  const scale = Math.max(0.54, Math.min(1.62, Math.min(widthScale, heightScale)));
+
+  const t = config.resolvedTheme || DEFAULT_THEME;
+  const wt = hotTheme?.widgetTheme || {};
+  const shadowAlpha = t.showShadow ? Math.max(0, Math.min(1, Number(t.shadowIntensity) || 0)) : 0;
+  const radiusCss = t.cornerRadius >= 500 ? "9999px" : `${t.cornerRadius}px`;
+  const blurPx = Math.max(0, Math.min(28, Number(t.blur) || 0));
+
+  const pillClasses = [
+    "speed-pill",
+    config.locked ? "is-locked" : "",
+    t.isLight ? "is-light" : "",
+    t.glow ? "has-glow" : "",
+    t.id === "clear-glass" ? "is-clear" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   const pillStyle = {
-    "--icon-size": `${Math.round(20 * scale)}px`,
+    "--icon-size": `${Math.round(19 * scale)}px`,
     "--value-size": `${(21 * scale).toFixed(1)}px`,
-    "--unit-size": `${(11.5 * scale).toFixed(1)}px`,
-    "--divider-h": `${Math.round(30 * scale)}px`,
+    "--unit-size": `${Math.max(8.5, 11 * scale).toFixed(1)}px`,
+    "--divider-h": `${Math.round(28 * scale)}px`,
     "--gap": `${Math.max(4, Math.round(8 * scale))}px`,
     "--pad-x": `${Math.max(6, Math.round(14 * scale))}px`,
+    "--pill-bg": wt.backgroundColor || t.bgRgba,
+    "--pill-bg-solid": t.bgSolidHex,
+    "--pill-border": t.showBorder ? t.borderRgba : "transparent",
+    "--pill-radius": radiusCss,
+    "--pill-blur": `${blurPx}px`,
+    "--pill-shadow": shadowAlpha > 0
+      ? `0 2px 5px rgba(0, 0, 0, ${(shadowAlpha * 0.65).toFixed(2)}), inset 0 1px 0 rgba(255, 255, 255, ${t.isLight ? "0.65" : "0.16"})`
+      : "none",
+    "--dl-color": wt.downloadColor || t.downloadColor,
+    "--ul-color": wt.uploadColor || t.uploadColor,
+    "--text-color": t.textColor,
+    "--unit-color": t.unitColor,
+    "--divider-color": wt.dividerColor || t.dividerColor,
   };
 
   return (
     <div className="widget-shell">
       <div
-        className={`speed-pill ${config.locked ? "is-locked" : ""}`}
+        className={pillClasses}
         style={pillStyle}
         role="button"
         tabIndex={0}
@@ -250,7 +296,6 @@ export default function Widget() {
         onPointerMove={handlePillPointerMove}
         onPointerUp={(e) => finishPillPointer(e, true)}
         onPointerCancel={(e) => finishPillPointer(e, false)}
-        onWheel={handleWheel}
         onContextMenu={handleContextMenu}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
@@ -288,13 +333,25 @@ export default function Widget() {
               onPointerCancel={finishResizePointer}
             />
             <div
+              className="resize-handle resize-handle--bottom"
+              aria-hidden="true"
+              onPointerDown={handleResizePointerDown("bottom")}
+              onPointerMove={handleResizePointerMove}
+              onPointerUp={finishResizePointer}
+              onPointerCancel={finishResizePointer}
+            />
+            <div
               className="resize-handle resize-handle--corner"
               aria-hidden="true"
               onPointerDown={handleResizePointerDown("corner")}
               onPointerMove={handleResizePointerMove}
               onPointerUp={finishResizePointer}
               onPointerCancel={finishResizePointer}
-            />
+            >
+              <svg className="resize-grip" viewBox="0 0 12 12" aria-hidden="true">
+                <path d="M11 3L3 11M11 7L7 11" />
+              </svg>
+            </div>
           </>
         )}
       </div>

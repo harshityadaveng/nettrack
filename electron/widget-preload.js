@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 const MAX_REASONABLE_BPS = 1e12;
-const VALID_RESIZE_MODES = new Set(["right", "corner"]);
+const VALID_RESIZE_MODES = new Set(["right", "bottom", "corner"]);
 
 function validateSpeedPayload(payload) {
   const dl = Number(payload?.download_bps);
@@ -13,15 +13,18 @@ function validateSpeedPayload(payload) {
 }
 
 function validateConfigPayload(payload) {
-  const w = Number(payload?.width);
-  const h = Number(payload?.height);
-  const o = Number(payload?.opacity);
+  if (!payload || typeof payload !== "object") {
+    return { width: 400, height: 68, locked: false, alwaysOnTop: true, resolvedTheme: null };
+  }
+  const w = Number(payload.width);
+  const h = Number(payload.height);
   return {
-    width: Number.isFinite(w) && w >= 220 && w <= 600 ? Math.round(w) : 380,
-    height: Number.isFinite(h) && h >= 42 && h <= 104 ? Math.round(h) : 66,
-    opacity: Number.isFinite(o) && o >= 0.45 && o <= 1.0 ? o : 1.0,
-    locked: Boolean(payload?.locked),
-    alwaysOnTop: payload?.alwaysOnTop !== false,
+    width: Number.isFinite(w) && w >= 220 && w <= 700 ? Math.round(w) : 400,
+    height: Number.isFinite(h) && h >= 40 && h <= 120 ? Math.round(h) : 68,
+    locked: Boolean(payload.locked),
+    alwaysOnTop: payload.alwaysOnTop !== false,
+    theme: typeof payload.theme === "string" ? payload.theme : "apple-glass",
+    resolvedTheme: payload.resolvedTheme && typeof payload.resolvedTheme === "object" ? payload.resolvedTheme : null,
   };
 }
 
@@ -34,15 +37,14 @@ contextBridge.exposeInMainWorld("nettrackWidget", {
     const raw = await ipcRenderer.invoke("widget:get-config");
     return validateConfigPayload(raw);
   },
+  getHotTheme: () => ipcRenderer.invoke("widget:get-hot-theme"),
   onSpeed: (callback) => {
     if (typeof callback !== "function") return () => {};
     const handler = (_event, payload) => {
       callback(validateSpeedPayload(payload));
     };
     ipcRenderer.on("widget:speed", handler);
-    return () => {
-      ipcRenderer.removeListener("widget:speed", handler);
-    };
+    return () => ipcRenderer.removeListener("widget:speed", handler);
   },
   onConfig: (callback) => {
     if (typeof callback !== "function") return () => {};
@@ -50,9 +52,15 @@ contextBridge.exposeInMainWorld("nettrackWidget", {
       callback(validateConfigPayload(payload));
     };
     ipcRenderer.on("widget:config", handler);
-    return () => {
-      ipcRenderer.removeListener("widget:config", handler);
+    return () => ipcRenderer.removeListener("widget:config", handler);
+  },
+  onHotTheme: (callback) => {
+    if (typeof callback !== "function") return () => {};
+    const handler = (_event, payload) => {
+      callback(payload && typeof payload === "object" ? payload : { widgetCss: "", widgetTheme: {} });
     };
+    ipcRenderer.on("widget:hot-theme", handler);
+    return () => ipcRenderer.removeListener("widget:hot-theme", handler);
   },
   openDashboard: () => ipcRenderer.invoke("widget:open-dashboard"),
   showContextMenu: () => ipcRenderer.invoke("widget:context-menu"),
@@ -65,5 +73,4 @@ contextBridge.exposeInMainWorld("nettrackWidget", {
   },
   resizeMove: () => ipcRenderer.invoke("widget:resize-move"),
   resizeEnd: () => ipcRenderer.invoke("widget:resize-end"),
-  stepSize: (delta) => ipcRenderer.invoke("widget:step-size", Number(delta) >= 0 ? 1 : -1),
 });
