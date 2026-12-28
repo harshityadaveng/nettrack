@@ -74,17 +74,17 @@ jobs:
           path: dist/NetTrack-Setup.exe
           if-no-files-found: error
 
-      - name: Publish GitHub Release v1.0.12
+      - name: Publish GitHub Release v1.0.13
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "v1.0.12"
+          $tag = "v1.0.13"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag dist/NetTrack-Setup.exe --clobber
           } else {
             gh release create $tag dist/NetTrack-Setup.exe `
-              --title "NetTrack v1.0.12 — Auto-Updater Install Fix + 2027 Card" `
-              --notes 'Fixes the bug where in-app updates downloaded but did not install (taskkill /T was killing the child Inno Setup installer!). Now launches the installer out-of-tree via Windows ShellExecuteW with install logging, removes /T from installer.iss and Electron update shutdown, and polls remote announcement.json every 2 minutes. Includes the Happy New Year 2027 fireworks card banner!'
+              --title "NetTrack v1.0.13 — Minimal Floating Speed Widget" `
+              --notes 'Adds a lightweight, always-on-top pill-shaped floating internet speed widget (blue download / emerald upload) in its own separate Electron window. Features taskbar-aware bottom-left positioning, drag & saved position, click to open dashboard, right-click menu (Open NetTrack / Hide Widget / Exit NetTrack), tray & Settings toggles, and a single shared 1s/2s poll with zero duplicate monitoring processes.'
           }

@@ -10,10 +10,42 @@ export default function Settings({ settings, onSettingsUpdated }) {
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
   const [error, setError] = useState("");
+  const desktopBridge = typeof window !== "undefined" ? window.nettrackDesktop : null;
+  const [widgetEnabled, setWidgetEnabled] = useState(false);
 
   useEffect(() => {
     if (settings) setForm(settings);
   }, [settings]);
+
+  useEffect(() => {
+    if (!desktopBridge?.getWidgetEnabled) return undefined;
+    let active = true;
+    desktopBridge
+      .getWidgetEnabled()
+      .then((val) => {
+        if (active) setWidgetEnabled(Boolean(val));
+      })
+      .catch(() => {});
+    const unsubscribe = desktopBridge.onWidgetChanged?.((val) => {
+      if (active) setWidgetEnabled(Boolean(val));
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [desktopBridge]);
+
+  const handleToggleWidget = async (next) => {
+    if (!desktopBridge?.setWidgetEnabled) return;
+    setWidgetEnabled(next);
+    try {
+      const saved = await desktopBridge.setWidgetEnabled(next);
+      setWidgetEnabled(Boolean(saved));
+    } catch (err) {
+      setError(err.message || "Could not update floating speed widget.");
+      setWidgetEnabled(!next);
+    }
+  };
 
   const loadAlerts = async () => {
     try {
@@ -204,6 +236,28 @@ export default function Settings({ settings, onSettingsUpdated }) {
                 </label>
               </div>
             ))}
+            <div className="toggle-row">
+              <div>
+                <div style={{ fontWeight: 550, fontSize: 13 }}>Floating speed widget</div>
+                <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                  {desktopBridge?.setWidgetEnabled
+                    ? "Show compact always-on-top download & upload speed pill"
+                    : "Available in the NetTrack desktop app"}
+                </div>
+              </div>
+              <label
+                className="toggle-switch"
+                style={!desktopBridge?.setWidgetEnabled ? { opacity: 0.5, cursor: "not-allowed" } : undefined}
+              >
+                <input
+                  type="checkbox"
+                  checked={widgetEnabled}
+                  disabled={!desktopBridge?.setWidgetEnabled}
+                  onChange={(e) => handleToggleWidget(e.target.checked)}
+                />
+                <span className="toggle-slider" style={!desktopBridge?.setWidgetEnabled ? { cursor: "not-allowed" } : undefined} />
+              </label>
+            </div>
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>

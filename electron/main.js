@@ -3,6 +3,7 @@ const { spawn } = require("child_process");
 const http = require("http");
 const path = require("path");
 const fs = require("fs");
+const { createWidgetManager } = require("./widget");
 
 nativeTheme.themeSource = "dark";
 
@@ -14,6 +15,8 @@ let mainWindow = null;
 let tray = null;
 let backendProc = null;
 let pollTimer = null;
+let currentPollIntervalMs = 0;
+let widgetManager = null;
 let isQuitting = false;
 let isInstallingUpdate = false;
 let lastTrayState = {
@@ -231,6 +234,16 @@ function rebuildTrayMenu() {
       },
     },
     {
+      label: "Show Floating Speed Widget",
+      type: "checkbox",
+      checked: Boolean(widgetManager?.isEnabled()),
+      click: (item) => {
+        if (widgetManager) {
+          widgetManager.setEnabled(item.checked);
+        }
+      },
+    },
+    {
       label: "Start with Windows",
       type: "checkbox",
       checked: Boolean(loginSettings.openAtLogin),
@@ -269,6 +282,19 @@ function rebuildTrayMenu() {
   tray.setContextMenu(menu);
 }
 
+function syncPollTimer() {
+  const desiredMs = widgetManager && widgetManager.isEnabled() ? 1000 : 2000;
+  if (pollTimer && currentPollIntervalMs === desiredMs) {
+    return;
+  }
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  currentPollIntervalMs = desiredMs;
+  pollTimer = setInterval(refreshTrayStats, desiredMs);
+}
+
 async function refreshTrayStats() {
   try {
     const live = await httpGetJson("/api/usage/live", 1800);
@@ -282,6 +308,12 @@ async function refreshTrayStats() {
 
     const prevPaused = lastTrayState.paused;
     const paused = Boolean(live?.paused);
+    const dlBps = paused ? 0 : (live?.speed?.download_bps || 0);
+    const ulBps = paused ? 0 : (live?.speed?.upload_bps || 0);
+
+    // Single shared poll feeds the floating widget with validated speeds (no duplicate HTTP polling)
+    widgetManager?.updateSpeed({ download_bps: dlBps, upload_bps: ulBps });
+
     const dl = formatBytesShort(live?.speed?.download_bps || 0);
     const ul = formatBytesShort(live?.speed?.upload_bps || 0);
     const today = formatBytesShort(live?.totals?.today?.total || 0);
@@ -311,7 +343,8 @@ async function refreshTrayStats() {
       rebuildTrayMenu();
     }
   } catch {
-    // backend busy or starting
+    // Backend unavailable — show honest 0 B/s instead of stale or fabricated values
+    widgetManager?.updateSpeed({ download_bps: 0, upload_bps: 0 });
   }
 }
 
@@ -399,6 +432,18 @@ ipcMain.handle("nettrack:quit", () => {
   app.quit();
 });
 ipcMain.handle("nettrack:open-data-folder", () => shell.openPath(getDataDir()));
+ipcMain.handle("nettrack:get-widget-enabled", (event) => {
+  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
+    return false;
+  }
+  return Boolean(widgetManager?.isEnabled());
+});
+ipcMain.handle("nettrack:set-widget-enabled", (event, enabled) => {
+  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
+    return Boolean(widgetManager?.isEnabled());
+  }
+  return widgetManager ? widgetManager.setEnabled(Boolean(enabled)) : false;
+});
 
 app.whenReady().then(async () => {
   // Always clear stale Chromium HTTP cache so UI updates show immediately after upgrading
@@ -407,6 +452,23 @@ app.whenReady().then(async () => {
   } catch {
     // non-fatal
   }
+
+  widgetManager = createWidgetManager({
+    isPackaged: app.isPackaged,
+    getDataDir,
+    showMainWindow,
+    quitApp: () => {
+      isQuitting = true;
+      app.quit();
+    },
+    onVisibilityChange: (enabled) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("nettrack:widget-changed", Boolean(enabled));
+      }
+      rebuildTrayMenu();
+      syncPollTimer();
+    },
+  });
 
   // Create tray immediately so user sees NetTrack icon while backend starts
   tray = new Tray(loadTrayIcon(false));
@@ -439,8 +501,9 @@ app.whenReady().then(async () => {
   }
 
   createMainWindow();
+  widgetManager.startIfEnabled();
   await refreshTrayStats();
-  pollTimer = setInterval(refreshTrayStats, 2000);
+  syncPollTimer();
 });
 
 app.on("window-all-closed", (event) => {
@@ -456,5 +519,8 @@ app.on("before-quit", () => {
     clearInterval(pollTimer);
     pollTimer = null;
   }
+  currentPollIntervalMs = 0;
+  widgetManager?.destroy();
+  widgetManager = null;
   stopBackend();
 });
