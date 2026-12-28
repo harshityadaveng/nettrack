@@ -38,34 +38,63 @@ function UploadArrow() {
   );
 }
 
+function getViewportSize() {
+  if (typeof window === "undefined") return { width: 380, height: 66 };
+  const w = Number(window.innerWidth) || 380;
+  const h = Number(window.innerHeight) || 66;
+  return { width: w, height: h };
+}
+
 export default function Widget() {
   const [speed, setSpeed] = useState({ download_bps: 0, upload_bps: 0 });
-  const draggingRef = useRef(false);
+  const [config, setConfig] = useState(() => {
+    const vp = getViewportSize();
+    return { width: vp.width, height: vp.height, locked: false, opacity: 1.0 };
+  });
+
+  const actionRef = useRef(null); // null | "drag" | "resize"
   const rafRef = useRef(null);
 
   useEffect(() => {
     const bridge = window.nettrackWidget;
-    if (!bridge) return undefined;
+
+    const handleWindowResize = () => {
+      const vp = getViewportSize();
+      setConfig((prev) => ({ ...prev, width: vp.width, height: vp.height }));
+    };
+    window.addEventListener("resize", handleWindowResize);
+
+    if (!bridge) {
+      return () => window.removeEventListener("resize", handleWindowResize);
+    }
 
     let active = true;
     bridge
       .getInitialSpeed()
       .then((initial) => {
-        if (active && initial) {
-          setSpeed(initial);
-        }
+        if (active && initial) setSpeed(initial);
       })
       .catch(() => {});
 
-    const unsubscribe = bridge.onSpeed((next) => {
-      if (active && next) {
-        setSpeed(next);
-      }
+    bridge
+      .getConfig?.()
+      .then((initialCfg) => {
+        if (active && initialCfg) setConfig(initialCfg);
+      })
+      .catch(() => {});
+
+    const unsubSpeed = bridge.onSpeed((next) => {
+      if (active && next) setSpeed(next);
+    });
+    const unsubConfig = bridge.onConfig?.((nextCfg) => {
+      if (active && nextCfg) setConfig(nextCfg);
     });
 
     return () => {
       active = false;
-      unsubscribe?.();
+      window.removeEventListener("resize", handleWindowResize);
+      unsubSpeed?.();
+      unsubConfig?.();
       if (rafRef.current) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
@@ -73,38 +102,49 @@ export default function Widget() {
     };
   }, []);
 
-  const handlePointerDown = (e) => {
-    if (e.button !== 0) return;
+  const scheduleMove = (fn) => {
+    if (rafRef.current) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      if (actionRef.current) fn();
+    });
+  };
+
+  const clearRaf = () => {
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  };
+
+  const handlePillPointerDown = (e) => {
+    if (e.button !== 0 || actionRef.current) return;
     const bridge = window.nettrackWidget;
     if (!bridge) return;
-    draggingRef.current = true;
+    actionRef.current = "drag";
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // ignore if capture unavailable
     }
-    bridge.dragStart().catch(() => {});
+    if (!config.locked) {
+      bridge.dragStart().catch(() => {});
+    }
   };
 
-  const handlePointerMove = () => {
-    if (!draggingRef.current || rafRef.current) return;
+  const handlePillPointerMove = () => {
+    if (actionRef.current !== "drag" || config.locked) return;
     const bridge = window.nettrackWidget;
     if (!bridge) return;
-    rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = null;
-      if (draggingRef.current) {
-        bridge.dragMove().catch(() => {});
-      }
+    scheduleMove(() => {
+      bridge.dragMove().catch(() => {});
     });
   };
 
-  const finishPointer = async (e, allowClick) => {
-    if (!draggingRef.current) return;
-    draggingRef.current = false;
-    if (rafRef.current) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
+  const finishPillPointer = async (e, allowClick) => {
+    if (actionRef.current !== "drag") return;
+    actionRef.current = null;
+    clearRaf();
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -114,6 +154,14 @@ export default function Widget() {
     }
     const bridge = window.nettrackWidget;
     if (!bridge) return;
+
+    if (config.locked) {
+      if (allowClick) {
+        bridge.openDashboard().catch(() => {});
+      }
+      return;
+    }
+
     try {
       const res = await bridge.dragEnd();
       if (allowClick && !res?.wasDrag) {
@@ -124,6 +172,50 @@ export default function Widget() {
     }
   };
 
+  const handleResizePointerDown = (mode) => (e) => {
+    if (e.button !== 0 || config.locked) return;
+    e.stopPropagation();
+    const bridge = window.nettrackWidget;
+    if (!bridge?.resizeStart) return;
+    actionRef.current = "resize";
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    bridge.resizeStart(mode).catch(() => {});
+  };
+
+  const handleResizePointerMove = () => {
+    if (actionRef.current !== "resize" || config.locked) return;
+    const bridge = window.nettrackWidget;
+    if (!bridge?.resizeMove) return;
+    scheduleMove(() => {
+      bridge.resizeMove().catch(() => {});
+    });
+  };
+
+  const finishResizePointer = (e) => {
+    if (actionRef.current !== "resize") return;
+    e.stopPropagation();
+    actionRef.current = null;
+    clearRaf();
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    window.nettrackWidget?.resizeEnd?.().catch(() => {});
+  };
+
+  const handleWheel = (e) => {
+    if (!e.ctrlKey || config.locked) return;
+    e.preventDefault();
+    window.nettrackWidget?.stepSize?.(e.deltaY < 0 ? 1 : -1).catch(() => {});
+  };
+
   const handleContextMenu = (e) => {
     e.preventDefault();
     window.nettrackWidget?.showContextMenu().catch(() => {});
@@ -132,17 +224,33 @@ export default function Widget() {
   const dl = splitSpeed(speed.download_bps);
   const ul = splitSpeed(speed.upload_bps);
 
+  // Proportional visual scale derived from actual widget dimensions
+  const widthScale = config.width / 380;
+  const heightScale = config.height / 66;
+  const scale = Math.max(0.58, Math.min(1.6, Math.min(widthScale, heightScale)));
+
+  const pillStyle = {
+    "--icon-size": `${Math.round(20 * scale)}px`,
+    "--value-size": `${(21 * scale).toFixed(1)}px`,
+    "--unit-size": `${(11.5 * scale).toFixed(1)}px`,
+    "--divider-h": `${Math.round(30 * scale)}px`,
+    "--gap": `${Math.max(4, Math.round(8 * scale))}px`,
+    "--pad-x": `${Math.max(6, Math.round(14 * scale))}px`,
+  };
+
   return (
     <div className="widget-shell">
       <div
-        className="speed-pill"
+        className={`speed-pill ${config.locked ? "is-locked" : ""}`}
+        style={pillStyle}
         role="button"
         tabIndex={0}
         aria-label={`Download ${dl.value} ${dl.unit}, Upload ${ul.value} ${ul.unit}`}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={(e) => finishPointer(e, true)}
-        onPointerCancel={(e) => finishPointer(e, false)}
+        onPointerDown={handlePillPointerDown}
+        onPointerMove={handlePillPointerMove}
+        onPointerUp={(e) => finishPillPointer(e, true)}
+        onPointerCancel={(e) => finishPillPointer(e, false)}
+        onWheel={handleWheel}
         onContextMenu={handleContextMenu}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
@@ -168,6 +276,27 @@ export default function Widget() {
             <span className="speed-unit">{ul.unit}</span>
           </span>
         </div>
+
+        {!config.locked && (
+          <>
+            <div
+              className="resize-handle resize-handle--right"
+              aria-hidden="true"
+              onPointerDown={handleResizePointerDown("right")}
+              onPointerMove={handleResizePointerMove}
+              onPointerUp={finishResizePointer}
+              onPointerCancel={finishResizePointer}
+            />
+            <div
+              className="resize-handle resize-handle--corner"
+              aria-hidden="true"
+              onPointerDown={handleResizePointerDown("corner")}
+              onPointerMove={handleResizePointerMove}
+              onPointerUp={finishResizePointer}
+              onPointerCancel={finishResizePointer}
+            />
+          </>
+        )}
       </div>
     </div>
   );

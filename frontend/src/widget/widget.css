@@ -25,15 +25,22 @@ body,
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 4px;
+  padding: 2px;
   background: transparent;
 }
 
-/* Pill container with thin blue-to-emerald gradient border */
+/* Pill container with thin blue-to-emerald gradient border; scales seamlessly to any window size */
 .speed-pill {
+  --icon-size: 20px;
+  --value-size: 21px;
+  --unit-size: 11.5px;
+  --divider-h: 30px;
+  --gap: 8px;
+  --pad-x: 14px;
+
   position: relative;
-  width: 372px;
-  height: 58px;
+  width: 100%;
+  height: 100%;
   border-radius: 9999px;
   padding: 1px;
   background: linear-gradient(
@@ -47,9 +54,8 @@ body,
   justify-content: center;
   cursor: grab;
   overflow: hidden;
-  box-shadow:
-    0 2px 4px rgba(0, 0, 0, 0.34),
-    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  outline: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
   transition: filter 160ms ease;
 }
 
@@ -75,9 +81,14 @@ body,
   cursor: grabbing;
 }
 
+.speed-pill.is-locked {
+  cursor: pointer;
+}
+
+/* Remove Chromium focus outline ring that created a second outer border on Windows */
+.speed-pill:focus,
 .speed-pill:focus-visible {
-  outline: 1px solid rgba(41, 152, 255, 0.7);
-  outline-offset: 1px;
+  outline: none;
 }
 
 .speed-half {
@@ -89,19 +100,18 @@ body,
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 0 14px;
+  gap: var(--gap);
+  padding: 0 var(--pad-x);
 }
 
 .speed-icon {
-  width: 20px;
-  height: 20px;
+  width: var(--icon-size);
+  height: var(--icon-size);
   flex-shrink: 0;
   fill: none;
   stroke-width: 2.6;
   stroke-linecap: round;
   stroke-linejoin: round;
-  transition: opacity 150ms ease;
 }
 
 .speed-icon--dl {
@@ -117,14 +127,14 @@ body,
 .speed-reading {
   display: inline-flex;
   align-items: baseline;
-  gap: 4px;
+  gap: 3px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
 .speed-value {
   color: #ffffff;
-  font-size: 21px;
+  font-size: var(--value-size);
   font-weight: 680;
   letter-spacing: -0.025em;
   line-height: 1;
@@ -132,7 +142,7 @@ body,
 
 .speed-unit {
   color: rgba(255, 255, 255, 0.68);
-  font-size: 11.5px;
+  font-size: var(--unit-size);
   font-weight: 560;
   letter-spacing: 0.01em;
   line-height: 1;
@@ -142,7 +152,30 @@ body,
   position: relative;
   z-index: 1;
   width: 1px;
-  height: 30px;
+  height: var(--divider-h);
   flex-shrink: 0;
   background: rgba(255, 255, 255, 0.25);
+}
+
+/* Invisible hover-only drag-to-resize hit zones (zero visual clutter when idle) */
+.resize-handle {
+  position: absolute;
+  z-index: 2;
+  background: transparent;
+}
+
+.resize-handle--right {
+  top: 10px;
+  right: 0;
+  bottom: 10px;
+  width: 10px;
+  cursor: ew-resize;
+}
+
+.resize-handle--corner {
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
 }

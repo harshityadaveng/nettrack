@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, nativeTheme, session, shell } = require("electron");
+const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, nativeTheme, powerMonitor, session, shell } = require("electron");
 const { spawn } = require("child_process");
 const http = require("http");
 const path = require("path");
@@ -17,6 +17,7 @@ let backendProc = null;
 let pollTimer = null;
 let currentPollIntervalMs = 0;
 let widgetManager = null;
+let isSystemSuspended = false;
 let isQuitting = false;
 let isInstallingUpdate = false;
 let lastTrayState = {
@@ -283,6 +284,14 @@ function rebuildTrayMenu() {
 }
 
 function syncPollTimer() {
+  if (isSystemSuspended) {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    currentPollIntervalMs = 0;
+    return;
+  }
   const desiredMs = widgetManager && widgetManager.isEnabled() ? 1000 : 2000;
   if (pollTimer && currentPollIntervalMs === desiredMs) {
     return;
@@ -444,6 +453,24 @@ ipcMain.handle("nettrack:set-widget-enabled", (event, enabled) => {
   }
   return widgetManager ? widgetManager.setEnabled(Boolean(enabled)) : false;
 });
+ipcMain.handle("nettrack:get-widget-config", (event) => {
+  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
+    return null;
+  }
+  return widgetManager ? widgetManager.getConfig() : null;
+});
+ipcMain.handle("nettrack:update-widget-config", (event, patch) => {
+  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
+    return widgetManager ? widgetManager.getConfig() : null;
+  }
+  return widgetManager ? widgetManager.updateConfig(patch) : null;
+});
+ipcMain.handle("nettrack:reset-widget-position", (event) => {
+  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
+    return null;
+  }
+  return widgetManager ? widgetManager.resetPosition() : null;
+});
 
 app.whenReady().then(async () => {
   // Always clear stale Chromium HTTP cache so UI updates show immediately after upgrading
@@ -468,6 +495,27 @@ app.whenReady().then(async () => {
       rebuildTrayMenu();
       syncPollTimer();
     },
+    onConfigChange: (cfg) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("nettrack:widget-config-changed", cfg);
+      }
+    },
+  });
+
+  // Pause polling while Windows sleeps to save CPU and battery; resume cleanly on wake
+  powerMonitor.on("suspend", () => {
+    isSystemSuspended = true;
+    syncPollTimer();
+  });
+  powerMonitor.on("resume", () => {
+    isSystemSuspended = false;
+    refreshTrayStats();
+    syncPollTimer();
+  });
+  powerMonitor.on("unlock-screen", () => {
+    isSystemSuspended = false;
+    refreshTrayStats();
+    syncPollTimer();
   });
 
   // Create tray immediately so user sees NetTrack icon while backend starts
