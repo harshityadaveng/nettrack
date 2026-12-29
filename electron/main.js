@@ -24,6 +24,7 @@ let majorUpdater = null;
 let isSystemSuspended = false;
 let isQuitting = false;
 let isInstallingUpdate = false;
+let lastTrayMenuKey = "";
 let lastTrayState = {
   paused: false,
   speedText: "Speed: Starting…",
@@ -252,9 +253,23 @@ function loadTrayIcon(paused = false) {
   return nativeImage.createEmpty();
 }
 
-function rebuildTrayMenu() {
+function rebuildTrayMenu(force = false) {
   if (!tray) return;
   const loginSettings = app.getLoginItemSettings();
+  const widgetEnabled = Boolean(widgetManager?.isEnabled());
+  const openAtLogin = Boolean(loginSettings.openAtLogin);
+  const nextKey = [
+    lastTrayState.paused ? 1 : 0,
+    lastTrayState.speedText,
+    lastTrayState.todayText,
+    lastTrayState.monthText,
+    lastTrayState.updateText,
+    widgetEnabled ? 1 : 0,
+    openAtLogin ? 1 : 0,
+  ].join("|");
+  if (!force && nextKey === lastTrayMenuKey) return;
+  lastTrayMenuKey = nextKey;
+
   const menu = Menu.buildFromTemplate([
     {
       label: "Open NetTrack Dashboard",
@@ -440,6 +455,16 @@ function createMainWindow(hash = "") {
     return { action: "allow" };
   });
 
+  // Never navigate the main dashboard renderer to an external origin
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+    if (url && !url.startsWith(DASHBOARD_URL)) {
+      event.preventDefault();
+      if (url.startsWith("http://") || url.startsWith("https://")) {
+        shell.openExternal(url);
+      }
+    }
+  });
+
   mainWindow.on("close", (event) => {
     if (!isQuitting) {
       event.preventDefault();
@@ -467,8 +492,10 @@ function showMainWindow(hash = "") {
     mainWindow.once("ready-to-show", () => mainWindow.show());
     return;
   }
-  if (hash) {
-    mainWindow.loadURL(`${DASHBOARD_URL}/?v=${encodeURIComponent(app.getVersion())}${hash}`);
+  if (hash && /^#[a-z]+$/i.test(hash)) {
+    mainWindow.webContents
+      .executeJavaScript(`window.location.hash = ${JSON.stringify(hash)};`, true)
+      .catch(() => {});
   }
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();

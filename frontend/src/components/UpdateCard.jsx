@@ -81,9 +81,11 @@ export default function UpdateCard({ unitMode = "decimal" }) {
         } else if (res?.error) {
           setMessage(res.error);
         }
+        await fetchBackendStatus(false);
+      } else {
+        const st = await api.checkUpdate(true);
+        setInfo(st);
       }
-      const st = await api.checkUpdate(true);
-      setInfo(st);
     } catch (err) {
       setInfo((prev) => ({ ...(prev || {}), status: "error", error: err.message }));
     } finally {

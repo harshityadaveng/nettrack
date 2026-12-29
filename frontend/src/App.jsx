@@ -39,6 +39,17 @@ export default function App() {
     const h = window.location.hash.replace("#", "").toLowerCase();
     return ["overview", "usage", "apps", "network", "settings"].includes(h) ? h : "overview";
   });
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const h = window.location.hash.replace("#", "").toLowerCase();
+      if (["overview", "usage", "apps", "network", "settings"].includes(h)) {
+        setActiveTab(h);
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
   const [live, setLive] = useState(null);
   const [settings, setSettings] = useState(null);
   const [backendError, setBackendError] = useState("");

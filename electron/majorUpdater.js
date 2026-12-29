@@ -100,8 +100,14 @@ function createMajorUpdater({
     });
 
     autoUpdater.on("error", (err) => {
+      const msg = err?.message || "Major update error.";
+      // Inno Setup releases do not publish NSIS latest.yml; fallback handles those cleanly.
+      const isMissingFeed = /latest\.yml|404|Cannot find channel/i.test(msg);
+      if (isMissingFeed && backendFallback?.check) {
+        return;
+      }
       state.status = "error";
-      state.error = err?.message || "Major update error.";
+      state.error = msg;
       recordHistory?.({
         updateId: `major-${state.latestVersion || "check"}`,
         updateType: "major",

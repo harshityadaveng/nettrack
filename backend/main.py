@@ -109,8 +109,10 @@ async def lifespan(app: FastAPI):
             if stop_update_loop.wait(900.0):  # re-check every 15 minutes
                 return
 
-    update_thread = threading.Thread(target=_update_check_loop, name="nettrack-update-check", daemon=True)
-    update_thread.start()
+    update_thread = None
+    if os.environ.get("NETTRACK_MANAGED_BY_ELECTRON") != "1":
+        update_thread = threading.Thread(target=_update_check_loop, name="nettrack-update-check", daemon=True)
+        update_thread.start()
     try:
         yield
     finally:

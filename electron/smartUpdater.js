@@ -510,6 +510,11 @@ function createSmartUpdater({
     onStatusChange?.(getStatus());
 
     try {
+      // Fail closed immediately when no signing public key is configured (avoids needless requests & history spam)
+      if (!isPublicKeyConfigured(publicKeyPem)) {
+        throw new Error("Signing public key is not configured.");
+      }
+
       const buf = await fetchBuffer(manifestUrl, MAX_MANIFEST_BYTES, 10_000, allowLocalTestHttp);
       let manifest;
       try {

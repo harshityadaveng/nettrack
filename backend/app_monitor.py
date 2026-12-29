@@ -117,6 +117,8 @@ class _WindowsETWCollector:
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._session_handle = ctypes.c_uint64(0)
+        self._trace_handle = ctypes.c_uint64(0)
+        self._props_buf: Any = None
 
     def start(self) -> bool:
         if platform.system().lower() != "windows":
@@ -265,6 +267,7 @@ class _WindowsETWCollector:
             props.LogFileMode = EVENT_TRACE_REAL_TIME_MODE
             props.LoggerNameOffset = ctypes.sizeof(_EVENT_TRACE_PROPERTIES)
             ctypes.memmove(ctypes.addressof(buf) + props.LoggerNameOffset, name_bytes, len(name_bytes))
+            self._props_buf = buf
 
             status = advapi32.StartTraceW(ctypes.byref(self._session_handle), ETW_SESSION_NAME, buf)
             if status == 5:  # ERROR_ACCESS_DENIED
@@ -395,6 +398,7 @@ class _WindowsETWCollector:
         handle = advapi32.OpenTraceW(ctypes.byref(logfile))
         if handle == ctypes.c_uint64(-1).value:
             raise OSError("OpenTraceW returned INVALID_PROCESSTRACE_HANDLE")
+        self._trace_handle = ctypes.c_uint64(handle)
 
         def run_loop() -> None:
             handles = (ctypes.c_uint64 * 1)(handle)
@@ -419,9 +423,15 @@ class _WindowsETWCollector:
         elif self.running and self._session_handle.value:
             try:
                 advapi32 = ctypes.windll.advapi32  # type: ignore[attr-defined]
-                advapi32.ControlTraceW(self._session_handle, ETW_SESSION_NAME, None, 1)
+                if self._props_buf is not None:
+                    advapi32.ControlTraceW(self._session_handle, ETW_SESSION_NAME, self._props_buf, 1)
+                if self._trace_handle.value:
+                    advapi32.CloseTrace(self._trace_handle)
+                    self._trace_handle = ctypes.c_uint64(0)
             except Exception:
                 pass
+            self._session_handle = ctypes.c_uint64(0)
+            self._props_buf = None
         self.running = False
 
 
