@@ -421,7 +421,7 @@ When reporting bugs, please include your Windows version, network adapter type (
 
 ## License
 
-No `LICENSE` file is currently present in this repository, and licensing terms have not yet been specified. Until a license is added, please contact the repository owner before redistributing or using this code in other projects.
+This project is licensed under the [MIT License](LICENSE).
 
 ## Contact and Support
 
