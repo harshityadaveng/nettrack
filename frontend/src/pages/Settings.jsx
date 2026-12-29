@@ -316,7 +316,7 @@ export default function Settings({ settings, onSettingsUpdated }) {
   };
 
   const unitMode = form.unit_mode || "decimal";
-  const appVersion = health?.version || "1.0.15";
+  const appVersion = health?.version || "1.0.16";
   const excludedAdapters = settings?.excluded_adapters || [];
   const activeMeta = ALL_ITEMS.find((i) => i.id === activeSection) || ALL_ITEMS[0];
 

@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [1.0.16] — 2026-12-29
+
 ### Added
 - Tag-only production releases (`v*`) and staging CI artifact builds (`staging` branch) in `.github/workflows/build-windows.yml`.
 - Lightweight Ubuntu CI check workflow (`.github/workflows/ci.yml`) for every push and PR.
