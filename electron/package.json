@@ -35,6 +35,7 @@
       "preload.js",
       "widget.js",
       "widgetThemes.js",
+      "taskbarProbe.js",
       "widget-preload.js",
       "updateConfig.js",
       "updateCrypto.js",

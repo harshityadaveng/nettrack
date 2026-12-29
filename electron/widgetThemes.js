@@ -153,6 +153,11 @@ const THEME_PRESETS = {
 
 const VALID_THEME_IDS = new Set(Object.keys(THEME_PRESETS));
 const VALID_POSITION_PRESETS = new Set(POSITION_PRESETS.map((p) => p.id));
+const VALID_WIDGET_MODES = new Set(["floating", "taskbar"]);
+const VALID_TASKBAR_THEMES = new Set(["auto", "dark", "light"]);
+const DEFAULT_TASKBAR_WIDTH = 112;
+const MIN_TASKBAR_WIDTH = 96;
+const MAX_TASKBAR_WIDTH = 180;
 
 function normalizeHex(val, fallback) {
   if (typeof val !== "string") return fallback;
@@ -287,6 +292,11 @@ module.exports = {
   DEFAULT_CUSTOM_THEME,
   VALID_THEME_IDS,
   VALID_POSITION_PRESETS,
+  VALID_WIDGET_MODES,
+  VALID_TASKBAR_THEMES,
+  DEFAULT_TASKBAR_WIDTH,
+  MIN_TASKBAR_WIDTH,
+  MAX_TASKBAR_WIDTH,
   sanitizeCustomTheme,
   sanitizeWidgetSize,
   sanitizeTransparency,

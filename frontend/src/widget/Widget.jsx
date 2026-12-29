@@ -241,6 +241,31 @@ export default function Widget() {
   const dl = splitSpeed(speed.download_bps);
   const ul = splitSpeed(speed.upload_bps);
 
+  if (config.mode === "taskbar") {
+    const isDark = config.taskbarIsDark !== false;
+    return (
+      <div
+        className={`taskbar-widget ${isDark ? "is-dark" : "is-light"}`}
+        role="button"
+        aria-label={`Download ${dl.value} ${dl.unit}, Upload ${ul.value} ${ul.unit}`}
+        onClick={() => window.nettrackWidget?.openDashboard().catch(() => {})}
+        onContextMenu={handleContextMenu}
+        title="NetTrack — Click to open dashboard, right-click for options"
+      >
+        <div className="tb-row">
+          <span className="tb-arrow tb-arrow--dl" aria-hidden="true">↓</span>
+          <span className="tb-num">{dl.value}</span>
+          <span className="tb-unit">{dl.unit}</span>
+        </div>
+        <div className="tb-row">
+          <span className="tb-arrow tb-arrow--ul" aria-hidden="true">↑</span>
+          <span className="tb-num">{ul.value}</span>
+          <span className="tb-unit">{ul.unit}</span>
+        </div>
+      </div>
+    );
+  }
+
   // Proportional scaling with safe lower bound so digits never crop at 220x40
   const widthScale = config.width / 400;
   const heightScale = config.height / 68;

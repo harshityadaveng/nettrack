@@ -28,6 +28,9 @@ const FALLBACK_INTERVALS = [500, 1000, 2000, 3000, 5000];
 
 const DEFAULT_CFG = {
   enabled: false,
+  mode: "floating",
+  taskbarWidth: 112,
+  taskbarTheme: "auto",
   width: 400,
   height: 68,
   theme: "apple-glass",
@@ -187,14 +190,18 @@ export default function WidgetSettingsCard({ onError, onNotice }) {
   const custom = cfg.customTheme || DEFAULT_CFG.customTheme;
   const disabled = !desktopBridge;
 
+  const isTaskbarMode = cfg.mode === "taskbar";
+
   return (
     <section className="card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div className="card-head" style={{ marginBottom: 0 }}>
         <div>
-          <h2 className="card-title">Floating speed widget</h2>
+          <h2 className="card-title">{isTaskbarMode ? "Taskbar speed widget" : "Floating speed widget"}</h2>
           <p className="card-sub">
             {desktopBridge
-              ? `${cfg.width} × ${cfg.height} px · Drag bottom-right corner to resize`
+              ? isTaskbarMode
+                ? `Docked inside the Windows taskbar next to the system tray · ${cfg.taskbarWidth || 112} px wide`
+                : `${cfg.width} × ${cfg.height} px · Drag bottom-right corner to resize`
               : "Available in the NetTrack desktop app"}
           </p>
         </div>
@@ -213,6 +220,142 @@ export default function WidgetSettingsCard({ onError, onNotice }) {
       </div>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 16, opacity: disabled ? 0.55 : 1 }}>
+        {/* WIDGET MODE */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ fontSize: 11.5, fontWeight: 650, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--text-muted)" }}>
+            Widget mode
+          </div>
+          <div className="segmented" role="group" aria-label="Widget mode">
+            <button
+              type="button"
+              disabled={disabled}
+              className={`seg-btn ${isTaskbarMode ? "active" : ""}`}
+              onClick={() => applyPatch({ mode: "taskbar" })}
+            >
+              Taskbar Widget (Windows Dock)
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              className={`seg-btn ${!isTaskbarMode ? "active" : ""}`}
+              onClick={() => applyPatch({ mode: "floating" })}
+            >
+              Floating Glass Pill
+            </button>
+          </div>
+        </div>
+
+        {isTaskbarMode ? (
+          <>
+            <div className="card-subtle" style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+              Docks flush inside the Windows taskbar immediately to the left of your system tray/clock using Win32
+              <span className="mono"> Shell_TrayWnd</span> &amp; <span className="mono">TrayNotifyWnd</span> bounds, with
+              <span className="mono"> WS_EX_NOACTIVATE</span> so opening windows never steals focus or hides it.
+              (Windows 11 removed legacy Explorer DeskBands, so this uses the same native overlay technique as TrafficMonitor.)
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ fontSize: 11.5, fontWeight: 650, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--text-muted)" }}>
+                Taskbar appearance
+              </div>
+              <div className="segmented" role="group" aria-label="Taskbar widget theme">
+                {[
+                  { id: "auto", label: "Auto (Match Windows)" },
+                  { id: "dark", label: "Dark" },
+                  { id: "light", label: "Light" },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={disabled}
+                    className={`seg-btn ${(cfg.taskbarTheme || "auto") === opt.id ? "active" : ""}`}
+                    onClick={() => applyPatch({ taskbarTheme: opt.id })}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+                  <span>Dock width</span>
+                  <span className="mono text-muted">{cfg.taskbarWidth || 112} px</span>
+                </div>
+                <input
+                  type="range"
+                  min={cfg.taskbarWidthMin || 96}
+                  max={cfg.taskbarWidthMax || 180}
+                  step="2"
+                  disabled={disabled}
+                  value={cfg.taskbarWidth || 112}
+                  onChange={(e) => applyPatch({ taskbarWidth: Number(e.target.value) })}
+                  style={{ accentColor: "#4169E1", width: "100%" }}
+                />
+              </label>
+
+              <div className="card-subtle" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
+                <span className="text-muted">Live preview</span>
+                <div
+                  style={{
+                    padding: "3px 8px",
+                    borderRadius: 5,
+                    background: cfg.taskbarIsDark === false || cfg.taskbarTheme === "light" ? "#e5e7eb" : "#1c1f26",
+                    color: cfg.taskbarIsDark === false || cfg.taskbarTheme === "light" ? "#111827" : "#f4f6fb",
+                    fontSize: 11,
+                    lineHeight: 1.2,
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                >
+                  <div>
+                    <span style={{ color: cfg.taskbarTheme === "light" ? "#0066cc" : "#4ba3ff", fontWeight: 700 }}>↓</span>{" "}
+                    <span style={{ fontWeight: 600 }}>12.45</span> <span style={{ opacity: 0.78 }}>MB/s</span>
+                  </div>
+                  <div>
+                    <span style={{ color: cfg.taskbarTheme === "light" ? "#059669" : "#34d399", fontWeight: 700 }}>↑</span>{" "}
+                    <span style={{ fontWeight: 600 }}>2.18</span> <span style={{ opacity: 0.78 }}>MB/s</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ fontSize: 11.5, fontWeight: 650, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--text-muted)" }}>
+                Behavior
+              </div>
+              <ToggleRow
+                title="Launch with Windows"
+                desc="Start NetTrack automatically in the background at sign-in"
+                checked={launchAtLogin}
+                disabled={disabled || !desktopBridge?.setLaunchWithWindows}
+                onChange={handleLaunchToggle}
+              />
+              <ToggleRow
+                title="Auto-hide when idle"
+                desc="Hide after 10s of zero traffic and reappear automatically"
+                checked={cfg.autoHide}
+                disabled={disabled}
+                onChange={(v) => applyPatch({ autoHide: v })}
+              />
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "4px 2px" }}>
+                <span style={{ fontSize: 12.5, fontWeight: 550 }}>Refresh interval</span>
+                <select
+                  className="select"
+                  disabled={disabled}
+                  value={cfg.refreshIntervalMs}
+                  onChange={(e) => applyPatch({ refreshIntervalMs: Number(e.target.value) })}
+                  style={{ width: 120, padding: "6px 8px" }}
+                >
+                  {intervals.map((ms) => (
+                    <option key={ms} value={ms}>
+                      {ms < 1000 ? `${ms} ms` : `${ms / 1000} s`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </>
+        ) : (
+        <>
         {/* APPEARANCE */}
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ fontSize: 11.5, fontWeight: 650, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--text-muted)" }}>
@@ -522,6 +665,8 @@ export default function WidgetSettingsCard({ onError, onNotice }) {
             </select>
           </div>
         </div>
+        </>
+        )}
       </div>
     </section>
   );

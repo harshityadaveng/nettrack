@@ -37,7 +37,7 @@ const SETTINGS_GROUPS = [
         id: "widget",
         label: "Floating Widget",
         icon: PanelBottom,
-        keywords: "widget floating speed pill appearance theme apple glass clear midnight frosted light minimal dark custom transparency opacity blur radius border shadow size preset resize position lock always on top auto hide refresh interval",
+        keywords: "widget floating taskbar dock tray speed pill mode appearance theme apple glass clear midnight frosted light minimal dark custom transparency opacity blur radius border shadow size preset resize position lock always on top auto hide refresh interval",
       },
       {
         id: "notifications",

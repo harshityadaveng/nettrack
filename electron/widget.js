@@ -1,4 +1,4 @@
-const { BrowserWindow, Menu, ipcMain, screen } = require("electron");
+const { BrowserWindow, Menu, ipcMain, nativeTheme, screen } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const {
@@ -19,6 +19,11 @@ const {
   DEFAULT_CUSTOM_THEME,
   VALID_THEME_IDS,
   VALID_POSITION_PRESETS,
+  VALID_WIDGET_MODES,
+  VALID_TASKBAR_THEMES,
+  DEFAULT_TASKBAR_WIDTH,
+  MIN_TASKBAR_WIDTH,
+  MAX_TASKBAR_WIDTH,
   sanitizeCustomTheme,
   sanitizeWidgetSize,
   sanitizeTransparency,
@@ -26,11 +31,14 @@ const {
   clampNum,
   resolveThemeStyle,
 } = require("./widgetThemes");
+const { clampTaskbarWidth, resolveTaskbarDockBounds } = require("./taskbarProbe");
 
 const EDGE_MARGIN = 20;
 const TASKBAR_GAP = 14;
 const DRAG_CLICK_THRESHOLD_PX = 4;
 const IDLE_AUTOHIDE_MS = 10_000;
+const TASKBAR_RESYNC_MS = 10_000;
+const VISIBILITY_WATCHDOG_MS = 2_000;
 const MAX_REASONABLE_BPS = 1e12;
 const VALID_RESIZE_MODES = new Set(["right", "bottom", "corner"]);
 
@@ -116,6 +124,9 @@ function defaultConfig() {
   const preset = THEME_PRESETS["apple-glass"];
   return {
     enabled: true,
+    mode: "floating", // "floating" | "taskbar"
+    taskbarWidth: DEFAULT_TASKBAR_WIDTH,
+    taskbarTheme: "auto", // "auto" | "dark" | "light"
     x: null,
     y: null,
     displayId: null,
@@ -145,8 +156,13 @@ function loadConfig(configPath) {
     const preset = THEME_PRESETS[theme];
     const size = sanitizeWidgetSize(parsed?.width, parsed?.height);
     const posPreset = VALID_POSITION_PRESETS.has(parsed?.positionPreset) ? parsed.positionPreset : (parsed?.x != null ? "custom" : "bottom-left");
+    const mode = VALID_WIDGET_MODES.has(parsed?.mode) ? parsed.mode : base.mode;
+    const taskbarTheme = VALID_TASKBAR_THEMES.has(parsed?.taskbarTheme) ? parsed.taskbarTheme : base.taskbarTheme;
     return {
       enabled: parsed?.enabled !== false,
+      mode,
+      taskbarWidth: clampTaskbarWidth(parsed?.taskbarWidth),
+      taskbarTheme,
       x: Number.isFinite(Number(parsed?.x)) ? Number(parsed.x) : null,
       y: Number.isFinite(Number(parsed?.y)) ? Number(parsed.y) : null,
       displayId: parsed?.displayId ?? null,
@@ -176,6 +192,9 @@ function saveConfig(configPath, config) {
     const size = sanitizeWidgetSize(config.width, config.height);
     const safe = {
       enabled: Boolean(config.enabled),
+      mode: VALID_WIDGET_MODES.has(config.mode) ? config.mode : "floating",
+      taskbarWidth: clampTaskbarWidth(config.taskbarWidth),
+      taskbarTheme: VALID_TASKBAR_THEMES.has(config.taskbarTheme) ? config.taskbarTheme : "auto",
       x: Number.isFinite(config.x) ? Math.round(config.x) : null,
       y: Number.isFinite(config.y) ? Math.round(config.y) : null,
       displayId: config.displayId ?? null,
@@ -228,10 +247,24 @@ function createWidgetManager({
   let isSuspended = false;
   let renderCrashCount = 0;
   let topMostTimer = null;
+  let taskbarResyncTimer = null;
+  let visibilityWatchdog = null;
+  let taskbarSyncInFlight = false;
+  let lastTaskbarBounds = null;
   let dragState = null;
   let resizeState = null;
   let ipcRegistered = false;
   let displayListenersAttached = false;
+
+  function resolveTaskbarIsDark() {
+    if (config.taskbarTheme === "dark") return true;
+    if (config.taskbarTheme === "light") return false;
+    try {
+      return nativeTheme?.shouldUseDarkColors !== false;
+    } catch {
+      return true;
+    }
+  }
 
   function isSenderAllowed(event) {
     return Boolean(widgetWin && !widgetWin.isDestroyed() && event.sender === widgetWin.webContents);
@@ -246,6 +279,11 @@ function createWidgetManager({
       ...config,
       customTheme: { ...config.customTheme },
       resolvedTheme: resolveThemeStyle(config),
+      taskbarIsDark: resolveTaskbarIsDark(),
+      taskbarEdge: lastTaskbarBounds?.edge || "bottom",
+      taskbarSource: lastTaskbarBounds?.source || "workarea-fallback",
+      taskbarWidthMin: MIN_TASKBAR_WIDTH,
+      taskbarWidthMax: MAX_TASKBAR_WIDTH,
       opacity: Math.round(config.transparency) / 100, // backward compatibility
       presets: SIZE_PRESETS,
       positionPresets: POSITION_PRESETS,
@@ -263,14 +301,73 @@ function createWidgetManager({
     };
   }
 
-  // Reliable Z-order manager: NEVER calls focus() so keyboard focus is never stolen from
-  // Chrome, VS Code, Explorer, or games. Debounces blur/restore reactions to prevent Alt+Tab flicker.
-  function applyTopMostNow() {
-    if (!widgetWin || widgetWin.isDestroyed()) return;
+  function setBoundsIfChanged(bounds) {
+    if (!widgetWin || widgetWin.isDestroyed() || !bounds) return;
     try {
-      if (config.alwaysOnTop) {
+      const cur = typeof widgetWin.getBounds === "function" ? widgetWin.getBounds() : null;
+      if (
+        cur &&
+        Math.abs(cur.x - bounds.x) < 1 &&
+        Math.abs(cur.y - bounds.y) < 1 &&
+        Math.abs(cur.width - bounds.width) < 1 &&
+        Math.abs(cur.height - bounds.height) < 1
+      ) {
+        return;
+      }
+      widgetWin.setBounds({
+        x: Math.round(bounds.x),
+        y: Math.round(bounds.y),
+        width: Math.round(bounds.width),
+        height: Math.round(bounds.height),
+      });
+    } catch {
+      // ignore transient window errors
+    }
+  }
+
+  async function syncTaskbarBounds(forceNotify = false) {
+    if (config.mode !== "taskbar" || taskbarSyncInFlight || isQuitting || isSuspended) return null;
+    taskbarSyncInFlight = true;
+    try {
+      const display = findDisplayById(config.displayId) || screen.getPrimaryDisplay();
+      const bounds = await resolveTaskbarDockBounds(display, config.taskbarWidth);
+      if (config.mode !== "taskbar" || isQuitting) return null;
+      const changed =
+        !lastTaskbarBounds ||
+        lastTaskbarBounds.x !== bounds.x ||
+        lastTaskbarBounds.y !== bounds.y ||
+        lastTaskbarBounds.width !== bounds.width ||
+        lastTaskbarBounds.height !== bounds.height ||
+        lastTaskbarBounds.edge !== bounds.edge ||
+        lastTaskbarBounds.autoHide !== bounds.autoHide;
+      lastTaskbarBounds = bounds;
+      config.displayId = display?.id ?? config.displayId;
+      if (widgetWin && !widgetWin.isDestroyed() && config.enabled && !isAutoHidden) {
+        setBoundsIfChanged(bounds);
+        if (changed) {
+          applyTopMostNow(false);
+        }
+      }
+      if (changed || forceNotify) {
+        notifyConfig();
+      }
+      return bounds;
+    } catch {
+      return null;
+    } finally {
+      taskbarSyncInFlight = false;
+    }
+  }
+
+  // Flicker-free Z-order manager: combined with focusable: false (WS_EX_NOACTIVATE),
+  // opening/switching apps never triggers blur wars or visible pop-in flashes.
+  function applyTopMostNow(shouldMoveTop = false) {
+    if (!widgetWin || widgetWin.isDestroyed()) return;
+    const forceTop = config.mode === "taskbar" || Boolean(config.alwaysOnTop);
+    try {
+      if (forceTop) {
         widgetWin.setAlwaysOnTop(true, "screen-saver", 1);
-        if (typeof widgetWin.moveTop === "function") {
+        if (shouldMoveTop && typeof widgetWin.moveTop === "function") {
           widgetWin.moveTop();
         }
       } else {
@@ -278,14 +375,57 @@ function createWidgetManager({
       }
     } catch {
       try {
-        widgetWin.setAlwaysOnTop(Boolean(config.alwaysOnTop), config.alwaysOnTop ? "screen-saver" : undefined);
+        widgetWin.setAlwaysOnTop(forceTop, forceTop ? "screen-saver" : undefined);
       } catch {
         // ignore unsupported platform flags
       }
     }
   }
 
-  function scheduleEnsureVisible(delayMs = 120) {
+  function startTimers() {
+    stopTimers();
+    if (isQuitting || isSuspended || !config.enabled) return;
+
+    // Quiet visibility watchdog: ONLY recovers if the OS actually hid or minimized the window.
+    // Never calls moveTop() or re-shows an already visible window, so zero flicker.
+    visibilityWatchdog = setInterval(() => {
+      if (isQuitting || isSuspended || !config.enabled || isAutoHidden) return;
+      if (!widgetWin || widgetWin.isDestroyed()) return;
+      try {
+        const min = typeof widgetWin.isMinimized === "function" && widgetWin.isMinimized();
+        const vis = widgetWin.isVisible();
+        if (min || !vis) {
+          if (min) widgetWin.restore();
+          widgetWin.showInactive();
+          applyTopMostNow(true);
+        }
+      } catch {
+        // ignore transition race
+      }
+    }, VISIBILITY_WATCHDOG_MS);
+    if (typeof visibilityWatchdog.unref === "function") visibilityWatchdog.unref();
+
+    // Keep docked taskbar widget flush next to TrayNotifyWnd as tray icons / clock width change
+    if (config.mode === "taskbar") {
+      taskbarResyncTimer = setInterval(() => {
+        syncTaskbarBounds(false).catch(() => {});
+      }, TASKBAR_RESYNC_MS);
+      if (typeof taskbarResyncTimer.unref === "function") taskbarResyncTimer.unref();
+    }
+  }
+
+  function stopTimers() {
+    if (visibilityWatchdog) {
+      clearInterval(visibilityWatchdog);
+      visibilityWatchdog = null;
+    }
+    if (taskbarResyncTimer) {
+      clearInterval(taskbarResyncTimer);
+      taskbarResyncTimer = null;
+    }
+  }
+
+  function scheduleEnsureVisible(delayMs = 80) {
     if (topMostTimer) {
       clearTimeout(topMostTimer);
       topMostTimer = null;
@@ -305,16 +445,21 @@ function createWidgetManager({
       return;
     }
     try {
+      let restored = false;
       if (typeof widgetWin.isMinimized === "function" && widgetWin.isMinimized()) {
         widgetWin.restore();
+        restored = true;
       }
       if (!widgetWin.isVisible()) {
         widgetWin.showInactive();
+        restored = true;
+      }
+      if (restored) {
+        applyTopMostNow(true);
       }
     } catch {
       // ignore transition race
     }
-    applyTopMostNow();
   }
 
   function notifyConfig() {
@@ -404,8 +549,19 @@ function createWidgetManager({
   function moveToDisplay(displayId) {
     const display = findDisplayById(displayId);
     if (!display) return null;
+    if (config.mode === "taskbar") {
+      config.displayId = display.id;
+      saveConfig(configPath, config);
+      syncTaskbarBounds(true).catch(() => {});
+      return lastTaskbarBounds;
+    }
     const preset = config.positionPreset && config.positionPreset !== "custom" ? config.positionPreset : "bottom-left";
     return applyPositionPreset(preset, display.id);
+  }
+
+  function setMode(mode) {
+    if (!VALID_WIDGET_MODES.has(mode)) return getConfig();
+    return updateConfig({ mode });
   }
 
   function setTheme(themeId) {
@@ -424,6 +580,21 @@ function createWidgetManager({
 
   function updateConfig(patch) {
     if (!patch || typeof patch !== "object") return getConfig();
+
+    const prevMode = config.mode;
+    if (patch.mode !== undefined && VALID_WIDGET_MODES.has(patch.mode)) {
+      config.mode = patch.mode;
+      if (config.mode === "taskbar") {
+        dragState = null;
+        resizeState = null;
+      }
+    }
+    if (patch.taskbarWidth !== undefined) {
+      config.taskbarWidth = clampTaskbarWidth(patch.taskbarWidth);
+    }
+    if (patch.taskbarTheme !== undefined && VALID_TASKBAR_THEMES.has(patch.taskbarTheme)) {
+      config.taskbarTheme = patch.taskbarTheme;
+    }
 
     if (patch.theme !== undefined && VALID_THEME_IDS.has(patch.theme) && patch.theme !== config.theme) {
       const preset = THEME_PRESETS[patch.theme];
@@ -501,24 +672,33 @@ function createWidgetManager({
     if (config.enabled && !isAutoHidden) {
       createWindow();
       if (widgetWin && !widgetWin.isDestroyed()) {
-        const pos =
-          config.positionPreset !== "custom"
-            ? computePresetPosition(
-                findDisplayById(config.displayId) || screen.getPrimaryDisplay(),
-                config.positionPreset,
-                config.width,
-                config.height
-              )
-            : clampPositionToDisplays(config.x, config.y, config.width, config.height, config.displayId);
-        config.x = pos.x;
-        config.y = pos.y;
-        config.displayId = pos.displayId;
-        widgetWin.setBounds({ x: pos.x, y: pos.y, width: config.width, height: config.height });
-        applyTopMostNow();
-        if (!widgetWin.isVisible()) {
-          widgetWin.showInactive();
+        if (config.mode === "taskbar") {
+          applyTopMostNow(prevMode !== "taskbar");
+          if (!widgetWin.isVisible()) {
+            widgetWin.showInactive();
+          }
+          syncTaskbarBounds(true).catch(() => {});
+        } else {
+          const pos =
+            config.positionPreset !== "custom"
+              ? computePresetPosition(
+                  findDisplayById(config.displayId) || screen.getPrimaryDisplay(),
+                  config.positionPreset,
+                  config.width,
+                  config.height
+                )
+              : clampPositionToDisplays(config.x, config.y, config.width, config.height, config.displayId);
+          config.x = pos.x;
+          config.y = pos.y;
+          config.displayId = pos.displayId;
+          setBoundsIfChanged({ x: pos.x, y: pos.y, width: config.width, height: config.height });
+          applyTopMostNow(prevMode !== "floating");
+          if (!widgetWin.isVisible()) {
+            widgetWin.showInactive();
+          }
         }
       }
+      startTimers();
     } else if (!config.enabled) {
       destroyWindow();
     }
@@ -531,6 +711,10 @@ function createWidgetManager({
 
   function handleDisplayChange() {
     if (!widgetWin || widgetWin.isDestroyed() || !config.enabled) return;
+    if (config.mode === "taskbar") {
+      syncTaskbarBounds(true).catch(() => {});
+      return;
+    }
     let nextPos;
     if (config.positionPreset && config.positionPreset !== "custom") {
       nextPos = computePresetPosition(
@@ -546,9 +730,9 @@ function createWidgetManager({
     config.x = nextPos.x;
     config.y = nextPos.y;
     config.displayId = nextPos.displayId;
-    widgetWin.setBounds({ x: nextPos.x, y: nextPos.y, width: config.width, height: config.height });
+    setBoundsIfChanged({ x: nextPos.x, y: nextPos.y, width: config.width, height: config.height });
     saveConfig(configPath, config);
-    scheduleEnsureVisible(160);
+    scheduleEnsureVisible(120);
     notifyConfig();
   }
 
@@ -605,22 +789,53 @@ function createWidgetManager({
 
     const template = [
       { label: "Open NetTrack", click: () => showMainWindow() },
-      { label: "Theme", submenu: themeSubmenu },
-      { label: "Size", submenu: sizeSubmenu },
-      { label: "Position", submenu: posSubmenu },
       {
-        label: "Lock Position",
-        type: "checkbox",
-        checked: Boolean(config.locked),
-        click: (item) => updateConfig({ locked: item.checked }),
-      },
-      {
-        label: "Always on Top",
-        type: "checkbox",
-        checked: Boolean(config.alwaysOnTop),
-        click: (item) => updateConfig({ alwaysOnTop: item.checked }),
+        label: "Widget Mode",
+        submenu: [
+          {
+            label: "Taskbar Widget (Windows Dock)",
+            type: "radio",
+            checked: config.mode === "taskbar",
+            click: () => setMode("taskbar"),
+          },
+          {
+            label: "Floating Glass Pill",
+            type: "radio",
+            checked: config.mode === "floating",
+            click: () => setMode("floating"),
+          },
+        ],
       },
     ];
+
+    if (config.mode === "taskbar") {
+      template.push({
+        label: "Taskbar Theme",
+        submenu: [
+          { label: "Match Windows (Auto)", type: "radio", checked: config.taskbarTheme === "auto", click: () => updateConfig({ taskbarTheme: "auto" }) },
+          { label: "Dark", type: "radio", checked: config.taskbarTheme === "dark", click: () => updateConfig({ taskbarTheme: "dark" }) },
+          { label: "Light", type: "radio", checked: config.taskbarTheme === "light", click: () => updateConfig({ taskbarTheme: "light" }) },
+        ],
+      });
+    } else {
+      template.push(
+        { label: "Theme", submenu: themeSubmenu },
+        { label: "Size", submenu: sizeSubmenu },
+        { label: "Position", submenu: posSubmenu },
+        {
+          label: "Lock Position",
+          type: "checkbox",
+          checked: Boolean(config.locked),
+          click: (item) => updateConfig({ locked: item.checked }),
+        },
+        {
+          label: "Always on Top",
+          type: "checkbox",
+          checked: Boolean(config.alwaysOnTop),
+          click: (item) => updateConfig({ alwaysOnTop: item.checked }),
+        }
+      );
+    }
 
     const displays = screen.getAllDisplays();
     if (displays.length > 1) {
@@ -678,7 +893,7 @@ function createWidgetManager({
     });
 
     ipcMain.handle("widget:drag-start", (event) => {
-      if (!isSenderAllowed(event) || config.locked) return false;
+      if (!isSenderAllowed(event) || config.locked || config.mode === "taskbar") return false;
       const cursor = screen.getCursorScreenPoint();
       const [winX, winY] = widgetWin.getPosition();
       dragState = {
@@ -692,7 +907,7 @@ function createWidgetManager({
     });
 
     ipcMain.handle("widget:drag-move", (event) => {
-      if (!isSenderAllowed(event) || !dragState || config.locked) return false;
+      if (!isSenderAllowed(event) || !dragState || config.locked || config.mode === "taskbar") return false;
       const cursor = screen.getCursorScreenPoint();
       const dx = cursor.x - dragState.startCursorX;
       const dy = cursor.y - dragState.startCursorY;
@@ -710,16 +925,16 @@ function createWidgetManager({
       if (!isSenderAllowed(event)) return { wasDrag: false };
       const wasDrag = Boolean(dragState?.moved);
       dragState = null;
-      if (wasDrag) {
+      if (wasDrag && config.mode !== "taskbar") {
         persistCurrentBounds(true);
         notifyConfig();
-        applyTopMostNow();
+        applyTopMostNow(false);
       }
       return { wasDrag };
     });
 
     ipcMain.handle("widget:resize-start", (event, mode) => {
-      if (!isSenderAllowed(event) || config.locked || !VALID_RESIZE_MODES.has(mode)) return false;
+      if (!isSenderAllowed(event) || config.locked || config.mode === "taskbar" || !VALID_RESIZE_MODES.has(mode)) return false;
       const cursor = screen.getCursorScreenPoint();
       const [winX, winY] = widgetWin.getPosition();
       resizeState = {
@@ -735,7 +950,7 @@ function createWidgetManager({
     });
 
     ipcMain.handle("widget:resize-move", (event) => {
-      if (!isSenderAllowed(event) || !resizeState || config.locked) return null;
+      if (!isSenderAllowed(event) || !resizeState || config.locked || config.mode === "taskbar") return null;
       const cursor = screen.getCursorScreenPoint();
       const dx = cursor.x - resizeState.startCursorX;
       const dy = cursor.y - resizeState.startCursorY;
@@ -762,9 +977,11 @@ function createWidgetManager({
     ipcMain.handle("widget:resize-end", (event) => {
       if (!isSenderAllowed(event)) return { width: config.width, height: config.height };
       resizeState = null;
-      persistCurrentBounds(false);
-      notifyConfig();
-      applyTopMostNow();
+      if (config.mode !== "taskbar") {
+        persistCurrentBounds(false);
+        notifyConfig();
+        applyTopMostNow(false);
+      }
       return { width: config.width, height: config.height };
     });
   }
@@ -777,31 +994,36 @@ function createWidgetManager({
     registerIpcHandlers();
     attachDisplayListeners();
 
-    const pos =
-      config.positionPreset !== "custom"
-        ? computePresetPosition(
-            findDisplayById(config.displayId) || screen.getPrimaryDisplay(),
-            config.positionPreset,
-            config.width,
-            config.height
-          )
-        : clampPositionToDisplays(config.x, config.y, config.width, config.height, config.displayId);
-
-    config.x = pos.x;
-    config.y = pos.y;
-    config.displayId = pos.displayId;
+    const targetDisplay = findDisplayById(config.displayId) || screen.getPrimaryDisplay();
+    let initialBounds;
+    if (config.mode === "taskbar") {
+      const { computeFallbackTaskbarBounds } = require("./taskbarProbe");
+      initialBounds = computeFallbackTaskbarBounds(targetDisplay, config.taskbarWidth);
+      lastTaskbarBounds = initialBounds;
+      config.displayId = targetDisplay?.id ?? config.displayId;
+    } else {
+      const pos =
+        config.positionPreset !== "custom"
+          ? computePresetPosition(targetDisplay, config.positionPreset, config.width, config.height)
+          : clampPositionToDisplays(config.x, config.y, config.width, config.height, config.displayId);
+      config.x = pos.x;
+      config.y = pos.y;
+      config.displayId = pos.displayId;
+      initialBounds = { x: pos.x, y: pos.y, width: config.width, height: config.height };
+    }
 
     widgetWin = new BrowserWindow({
-      width: config.width,
-      height: config.height,
-      x: pos.x,
-      y: pos.y,
+      width: initialBounds.width,
+      height: initialBounds.height,
+      x: initialBounds.x,
+      y: initialBounds.y,
       show: false,
       frame: false,
       transparent: true,
-      alwaysOnTop: Boolean(config.alwaysOnTop),
+      alwaysOnTop: config.mode === "taskbar" ? true : Boolean(config.alwaysOnTop),
       resizable: false,
-      movable: true,
+      movable: config.mode !== "taskbar",
+      focusable: false, // WS_EX_NOACTIVATE: never steals focus or drops behind newly opened windows
       skipTaskbar: true,
       hasShadow: false,
       maximizable: false,
@@ -827,7 +1049,7 @@ function createWidgetManager({
       // ignore unsupported OS flag
     }
 
-    applyTopMostNow();
+    applyTopMostNow(true);
 
     widgetWin.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     widgetWin.webContents.on("will-navigate", (event) => {
@@ -842,20 +1064,19 @@ function createWidgetManager({
       }
     });
 
-    // Recover automatically from Win+D minimize, unexpected hide, or Alt+Tab Z-order drop
+    // Recover automatically from Win+D minimize or unexpected hide (no blur handler -> zero flicker!)
     widgetWin.on("minimize", () => {
       if (!isQuitting && config.enabled && !isAutoHidden) {
-        scheduleEnsureVisible(120);
+        scheduleEnsureVisible(80);
       }
     });
     widgetWin.on("hide", () => {
       if (!isQuitting && !isSuspended && config.enabled && !isAutoHidden) {
-        scheduleEnsureVisible(120);
+        scheduleEnsureVisible(80);
       }
     });
-    widgetWin.on("restore", () => scheduleEnsureVisible(80));
-    widgetWin.on("show", () => applyTopMostNow());
-    widgetWin.on("blur", () => scheduleEnsureVisible(120));
+    widgetWin.on("restore", () => scheduleEnsureVisible(60));
+    widgetWin.on("show", () => applyTopMostNow(false));
 
     // Recover cleanly if renderer crashes after GPU reset / sleep
     widgetWin.webContents.on("render-process-gone", () => {
@@ -871,16 +1092,21 @@ function createWidgetManager({
     widgetWin.once("ready-to-show", () => {
       if (widgetWin && !widgetWin.isDestroyed() && config.enabled && !isAutoHidden) {
         renderCrashCount = 0;
-        applyTopMostNow();
+        applyTopMostNow(true);
         widgetWin.showInactive();
         widgetWin.webContents.send("widget:config", getConfig());
         widgetWin.webContents.send("widget:hot-theme", lastHotTheme);
         widgetWin.webContents.send("widget:speed", lastSpeed);
+        if (config.mode === "taskbar") {
+          syncTaskbarBounds(true).catch(() => {});
+        }
+        startTimers();
         onVisibilityChange?.(true);
       }
     });
 
     widgetWin.on("closed", () => {
+      stopTimers();
       widgetWin = null;
       dragState = null;
       resizeState = null;
@@ -891,6 +1117,7 @@ function createWidgetManager({
   }
 
   function destroyWindow() {
+    stopTimers();
     if (topMostTimer) {
       clearTimeout(topMostTimer);
       topMostTimer = null;
@@ -956,8 +1183,15 @@ function createWidgetManager({
     }
   }
 
+  function onSystemThemeChange() {
+    if (config.mode === "taskbar" && config.taskbarTheme === "auto") {
+      notifyConfig();
+    }
+  }
+
   function onSystemSuspend() {
     isSuspended = true;
+    stopTimers();
     if (topMostTimer) {
       clearTimeout(topMostTimer);
       topMostTimer = null;
@@ -967,12 +1201,17 @@ function createWidgetManager({
   function onSystemResume() {
     isSuspended = false;
     if (config.enabled && !isAutoHidden) {
-      scheduleEnsureVisible(300);
+      startTimers();
+      if (config.mode === "taskbar") {
+        syncTaskbarBounds(true).catch(() => {});
+      }
+      scheduleEnsureVisible(250);
     }
   }
 
   function destroy() {
     isQuitting = true;
+    stopTimers();
     if (topMostTimer) {
       clearTimeout(topMostTimer);
       topMostTimer = null;
@@ -984,6 +1223,8 @@ function createWidgetManager({
   return {
     isEnabled: () => Boolean(config.enabled),
     isVisible,
+    getMode: () => config.mode,
+    setMode,
     getRefreshIntervalMs: () => sanitizeRefreshInterval(config.refreshIntervalMs),
     getConfig,
     updateConfig,
@@ -996,6 +1237,7 @@ function createWidgetManager({
     setEnabled,
     startIfEnabled,
     ensureVisible,
+    onSystemThemeChange,
     onSystemSuspend,
     onSystemResume,
     updateSpeed,

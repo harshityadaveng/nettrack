@@ -11,8 +11,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - Centralized feature flags helper (`frontend/src/config/featureFlags.js`) wired through `useHotUpdate.js` and `App.jsx`.
 - Release process documentation (`docs/RELEASE_PROCESS.md`), `CHANGELOG.md`, PR template, and bug report template.
 - Content-Security-Policy meta tag in `frontend/index.html` and `will-navigate` guard on Electron `mainWindow`.
+- Native-style **Taskbar Widget (Windows Dock)** mode (`electron/taskbarProbe.js`, `Widget.jsx`, `widget.css`, `WidgetSettingsCard.jsx`, tray submenu) using Win32 `Shell_TrayWnd` + `TrayNotifyWnd` DPI-aware bounds, flat two-line `↓ / ↑` layout, and automatic Windows Light/Dark theme matching.
 
 ### Fixed
+- Fixed speed widget disappearing and popping back when opening windows by setting `focusable: false` (`WS_EX_NOACTIVATE`), removing the jarring `blur` → `moveTop()` flicker loop, and replacing it with a quiet visibility watchdog.
 - Eliminated duplicate `/api/update/check` request on manual update check in `UpdateCard.jsx`.
 - Stopped independent 15-minute backend update polling when managed by Electron (`NETTRACK_MANAGED_BY_ELECTRON=1`).
 - Prevented repeated `rejected` update-history spam when no Ed25519 hot-update signing key is configured.

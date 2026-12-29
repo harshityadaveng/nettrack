@@ -257,6 +257,7 @@ function rebuildTrayMenu(force = false) {
   if (!tray) return;
   const loginSettings = app.getLoginItemSettings();
   const widgetEnabled = Boolean(widgetManager?.isEnabled());
+  const widgetMode = widgetManager?.getMode?.() || "floating";
   const openAtLogin = Boolean(loginSettings.openAtLogin);
   const nextKey = [
     lastTrayState.paused ? 1 : 0,
@@ -265,6 +266,7 @@ function rebuildTrayMenu(force = false) {
     lastTrayState.monthText,
     lastTrayState.updateText,
     widgetEnabled ? 1 : 0,
+    widgetMode,
     openAtLogin ? 1 : 0,
   ].join("|");
   if (!force && nextKey === lastTrayMenuKey) return;
@@ -292,14 +294,31 @@ function rebuildTrayMenu(force = false) {
       },
     },
     {
-      label: "Show Floating Speed Widget",
+      label: "Show Speed Widget",
       type: "checkbox",
-      checked: Boolean(widgetManager?.isEnabled()),
+      checked: widgetEnabled,
       click: (item) => {
         if (widgetManager) {
           widgetManager.setEnabled(item.checked);
         }
       },
+    },
+    {
+      label: "Widget Mode",
+      submenu: [
+        {
+          label: "Taskbar Widget (Windows Dock)",
+          type: "radio",
+          checked: widgetMode === "taskbar",
+          click: () => widgetManager?.setMode?.("taskbar"),
+        },
+        {
+          label: "Floating Glass Pill",
+          type: "radio",
+          checked: widgetMode === "floating",
+          click: () => widgetManager?.setMode?.("floating"),
+        },
+      ],
     },
     {
       label: "Start with Windows",
@@ -703,8 +722,14 @@ app.whenReady().then(async () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("nettrack:widget-config-changed", cfg);
       }
+      rebuildTrayMenu();
       syncPollTimer();
     },
+  });
+
+  // Update docked taskbar widget colors immediately when Windows light/dark mode changes
+  nativeTheme.on("updated", () => {
+    widgetManager?.onSystemThemeChange?.();
   });
 
   // Pause polling & update checks while Windows sleeps to save CPU and battery; resume cleanly on wake
