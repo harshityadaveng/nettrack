@@ -74,17 +74,17 @@ jobs:
           path: dist/NetTrack-Setup.exe
           if-no-files-found: error
 
-      - name: Publish GitHub Release v1.0.14
+      - name: Publish GitHub Release v1.0.15
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "v1.0.14"
+          $tag = "v1.0.15"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag dist/NetTrack-Setup.exe --clobber
           } else {
             gh release create $tag dist/NetTrack-Setup.exe `
-              --title "NetTrack v1.0.14 — Glass Speed Widget, Visibility Fix & Smart Updates" `
-              --notes 'Upgrades the floating speed widget with 6 glass themes (Apple Glass, Clear Glass, Midnight, Frosted Light, Minimal Dark, Custom), 4 size presets (Extra Small 240x44 to Large 480x78), free drag/input resizing (220x40 to 700x120), transparency/blur/radius/border/shadow controls, 4 corner position presets, position locking, auto-hide when idle, refresh interval, and multi-monitor support. Fixes widget disappearing bugs (Alt+F4 close, Win+D minimize, unexpected hide, sleep/resume, Alt+Tab z-order) without stealing focus, removes the double outer border artifact, and adds the two-level Smart Update System (signed remote minor hot updates + Update Preferences, history, rollback, and electron-updater support).'
+              --title "NetTrack v1.0.15 — Grouped Searchable Settings Redesign" `
+              --notes 'Redesigned the Settings page with a clean grouped sidebar layout (Preferences, Monitoring, System), instant keyword search across all settings, 9 organized tabs (General, Floating Widget, Notifications, Data Limits, Adapters, App Tracking, Updates, Data & Privacy, About), unsaved-change indicators with a sticky Save/Discard bar, and full-width panes for Floating Widget customization and Software Updates. Preserves all existing data, history, and widget settings.'
           }
