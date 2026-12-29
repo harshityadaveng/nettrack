@@ -1,9 +1,21 @@
-name: Build Electron Windows App & Installer
+name: Build Electron Windows App & Release
 
 on:
   workflow_dispatch:
+    inputs:
+      channel:
+        description: "Build channel: staging uploads artifact only; release publishes GitHub Release"
+        required: true
+        type: choice
+        default: staging
+        options:
+          - staging
+          - release
   push:
-    branches: [main, master]
+    branches:
+      - staging
+    tags:
+      - "v*"
 
 permissions:
   contents: write
@@ -11,6 +23,9 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
+    env:
+      IS_TAG_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      BUILD_CHANNEL: ${{ (startsWith(github.ref, 'refs/tags/v') || inputs.channel == 'release') && 'production' || 'staging' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,11 +35,37 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Verify version consistency
+        shell: pwsh
+        run: |
+          $pkg = (Get-Content electron/package.json -Raw | ConvertFrom-Json).version
+          $pyMatch = Select-String -Path backend/version.py -Pattern 'APP_VERSION\s*=\s*"([^"]+)"'
+          $issMatch = Select-String -Path windows/installer.iss -Pattern '#define\s+MyAppVersion\s+"([^"]+)"'
+          if (-not $pyMatch -or -not $issMatch) { throw "Could not parse version from version.py or installer.iss" }
+          $pyVer = $pyMatch.Matches[0].Groups[1].Value
+          $issVer = $issMatch.Matches[0].Groups[1].Value
+          Write-Host "package.json=$pkg | version.py=$pyVer | installer.iss=$issVer | channel=$env:BUILD_CHANNEL"
+          if ($pkg -ne $pyVer -or $pkg -ne $issVer) {
+            throw "Version mismatch: package.json ($pkg), version.py ($pyVer), installer.iss ($issVer)"
+          }
+          if ($env:IS_TAG_RELEASE -eq 'true') {
+            $tagVer = "${{ github.ref_name }}" -replace '^v', ''
+            if ($tagVer -ne $pkg) {
+              throw "Tag version ($tagVer) does not match package.json ($pkg)"
+            }
+          }
+          "APP_VERSION=$pkg" >> $env:GITHUB_ENV
+
       - name: Build React frontend
         working-directory: frontend
+        env:
+          VITE_RELEASE_CHANNEL: ${{ env.BUILD_CHANNEL }}
         run: |
-          npm install
+          npm ci
           npm run build
+
+      - name: Run smart-update test suite
+        run: node tests/smart-update.test.mjs
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -70,21 +111,23 @@ jobs:
       - name: Upload NetTrack-Setup.exe artifact
         uses: actions/upload-artifact@v4
         with:
-          name: NetTrack-Electron-Setup
+          name: NetTrack-${{ env.BUILD_CHANNEL }}-v${{ env.APP_VERSION }}
           path: dist/NetTrack-Setup.exe
+          retention-days: 14
           if-no-files-found: error
 
-      - name: Publish GitHub Release v1.0.15
+      - name: Publish GitHub Release (tags & manual release only)
+        if: env.BUILD_CHANNEL == 'production'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "v1.0.15"
+          $tag = "v$env:APP_VERSION"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag dist/NetTrack-Setup.exe --clobber
           } else {
             gh release create $tag dist/NetTrack-Setup.exe `
-              --title "NetTrack v1.0.15 — Grouped Searchable Settings Redesign" `
-              --notes 'Redesigned the Settings page with a clean grouped sidebar layout (Preferences, Monitoring, System), instant keyword search across all settings, 9 organized tabs (General, Floating Widget, Notifications, Data Limits, Adapters, App Tracking, Updates, Data & Privacy, About), unsaved-change indicators with a sticky Save/Discard bar, and full-width panes for Floating Widget customization and Software Updates. Preserves all existing data, history, and widget settings.'
+              --title "NetTrack $tag" `
+              --generate-notes
           }

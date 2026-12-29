@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { resolveFeatureFlags } from "../config/featureFlags.js";
 
 const EMPTY_HOT_PAYLOAD = {
   version: "1.0.0",
@@ -59,7 +60,12 @@ export function useHotUpdate() {
     };
   }, []);
 
+  const featureFlags = useMemo(
+    () => resolveFeatureFlags(payload?.featureFlags),
+    [payload?.featureFlags]
+  );
+
   const dismissNotification = () => setNotification(null);
 
-  return { hotUpdate: payload, updateNotification: notification, dismissNotification };
+  return { hotUpdate: payload, featureFlags, updateNotification: notification, dismissNotification };
 }

@@ -42,7 +42,7 @@ export default function App() {
   const [live, setLive] = useState(null);
   const [settings, setSettings] = useState(null);
   const [backendError, setBackendError] = useState("");
-  const { hotUpdate, updateNotification, dismissNotification } = useHotUpdate();
+  const { hotUpdate, featureFlags, updateNotification, dismissNotification } = useHotUpdate();
   const [announcement, setAnnouncement] = useState(() => getBuiltinSeasonalAnnouncement());
   const [snowEnabled, setSnowEnabled] = useState(() => {
     try {
@@ -105,8 +105,7 @@ export default function App() {
     }
   };
 
-  const bannerFlag = hotUpdate?.featureFlags?.showSeasonalBanner;
-  const hasSeasonal = Boolean(announcement?.active) && bannerFlag !== false;
+  const hasSeasonal = Boolean(announcement?.active) && Boolean(featureFlags.showSeasonalBanner);
   const bannerVisible = hasSeasonal && dismissedId !== announcement?.id;
   const showSnow = Boolean(bannerVisible && announcement?.snow && snowEnabled);
 

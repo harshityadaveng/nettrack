@@ -1,0 +1,63 @@
+name: CI Checks
+
+on:
+  push:
+    branches: [main, master, staging]
+  pull_request:
+    branches: [main, master, staging]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build frontend & widget
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Syntax-check Electron main & preload scripts
+        run: |
+          for f in electron/*.js; do
+            node --check "$f"
+          done
+
+      - name: Run smart-update & security tests
+        run: node tests/smart-update.test.mjs
+
+      - name: Verify Python syntax
+        run: python3 -m py_compile backend/*.py backend/services/*.py
+
+      - name: Verify release version consistency
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("electron/package.json", "utf8")).version;
+            const py = fs.readFileSync("backend/version.py", "utf8").match(/APP_VERSION\s*=\s*"([^"]+)"/)?.[1];
+            const iss = fs.readFileSync("windows/installer.iss", "utf8").match(/#define\s+MyAppVersion\s+"([^"]+)"/)?.[1];
+            if (!pkg || pkg !== py || pkg !== iss) {
+              console.error("Version mismatch:", { pkg, py, iss });
+              process.exit(1);
+            }
+            console.log("Versions match:", pkg);
+          '
+
+      - name: Ensure no private keys are committed
+        run: |
+          if git grep -n "PRIVATE KEY" -- ':!.github/workflows/ci.yml'; then
+            echo "ERROR: Private key material detected in repository!"
+            exit 1
+          fi
