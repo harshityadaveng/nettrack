@@ -116,6 +116,53 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      - name: Publish Staging Pre-release (staging branch only)
+        if: github.ref == 'refs/heads/staging'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "staging-amoled"
+          $sha = (Get-FileHash dist\NetTrack-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+          $template = @'
+          Test pre-release built from the `staging` branch (commit `__SHORT_SHA__`).
+
+          **Not a production release:** `main` is untouched and `v1.0.17` remains the latest release, so existing users' auto-updaters will **not** pick this up.
+
+          ### What's in this build
+          - Calm human-centered redesign across all 6 tabs (**Today**, **Data**, **Screen time**, **Apps**, **Network**, **Settings**)
+          - Pure **AMOLED black** (`#000000`) background with obsidian card surfaces (`#0c0c0e`) and matching Electron startup background
+          - Fixed both Screen Time UX issues (immediate refetch on range switch and accurate remaining daily goal time)
+
+          ### SHA-256
+          `__SHA__`
+
+          ### Test isolated from your daily data (PowerShell)
+          ```powershell
+          $env:NETTRACK_PORT = "8010"
+          $env:NETTRACK_DATA_DIR = "$env:LOCALAPPDATA\NetTrack-Staging"
+          ```
+          '@
+          $notes = $template.Replace('__SHA__', $sha).Replace('__SHORT_SHA__', $shortSha)
+          $notesFile = Join-Path $env:RUNNER_TEMP "staging-notes.md"
+          Set-Content -Path $notesFile -Value $notes -Encoding utf8
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist/NetTrack-Setup.exe --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit $tag --prerelease --latest=false --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create $tag dist/NetTrack-Setup.exe `
+              --target staging `
+              --title "NetTrack Staging — AMOLED Redesign (Test Build)" `
+              --prerelease `
+              --latest=false `
+              --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
       - name: Publish GitHub Release (tags & manual release only)
         if: env.BUILD_CHANNEL == 'production'
         env:
