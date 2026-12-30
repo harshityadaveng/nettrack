@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [1.0.17] — 2026-12-30
+
+### Added
+- **Laptop Screen Time** (full laptop + app-wise): Privacy-first foreground tracking using native Windows APIs (`GetForegroundWindow`, `GetWindowThreadProcessId`, `GetLastInputInfo`, `GetTickCount`) without PowerShell spawning or storing window titles, URLs, or keystrokes. Includes batched SQLite persistence (`screen_time_hourly`, `screen_time_apps_daily`), `/api/screentime/summary`, CSV export (`?scope=screentime`), `Screen Time` dashboard tab with active vs idle chart and searchable app table, clickable Overview KPI card, `Settings → Screen Time` tab (enable toggle, idle timeout, daily goal, export, reset), `showScreenTime` feature flag, and unit/API tests (`tests/test_screen_time.py`).
+
 ## [1.0.16] — 2026-12-29
 
 ### Added

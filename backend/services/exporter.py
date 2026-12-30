@@ -34,3 +34,20 @@ def build_apps_csv(rows: list[dict[str, Any]]) -> str:
             r.get("last_seen") or "",
         ])
     return buf.getvalue()
+
+
+def build_screentime_csv(rows: list[dict[str, Any]]) -> str:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["app_name", "process_name", "active_seconds", "active_minutes", "sessions", "last_seen"])
+    for r in rows:
+        secs = int(r.get("active_seconds") or 0)
+        writer.writerow([
+            r.get("app_name") or "",
+            r.get("process_name") or "",
+            secs,
+            round(secs / 60.0, 2),
+            int(r.get("sessions") or 0),
+            r.get("last_seen") or "",
+        ])
+    return buf.getvalue()

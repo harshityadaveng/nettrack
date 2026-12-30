@@ -3,6 +3,7 @@ import {
   AppWindow,
   Bell,
   Check,
+  Clock,
   Download,
   ExternalLink,
   FolderOpen,
@@ -68,6 +69,12 @@ const SETTINGS_GROUPS = [
         icon: AppWindow,
         keywords: "applications per-app etw windows kernel network admin elevation tracking",
       },
+      {
+        id: "screentime",
+        label: "Screen Time",
+        icon: Clock,
+        keywords: "screen time laptop active idle goal daily timeout foreground app hours reset export",
+      },
     ],
   },
   {
@@ -103,6 +110,7 @@ const BACKEND_FIELDS_BY_TAB = {
   limits: ["daily_limit_gb", "monthly_limit_gb", "billing_cycle_day"],
   adapters: ["include_wifi", "include_ethernet", "speedtest_enabled"],
   apps: ["etw_enabled"],
+  screentime: ["screen_time_enabled", "screen_time_idle_seconds", "screen_time_daily_goal_hours"],
 };
 
 function ToggleRow({ title, desc, checked, disabled, onChange }) {
@@ -129,10 +137,29 @@ function ToggleRow({ title, desc, checked, disabled, onChange }) {
 }
 
 function normalizeFormValue(key, val) {
-  if (["daily_limit_gb", "monthly_limit_gb", "billing_cycle_day", "warning_pct", "poll_interval_ms"].includes(key)) {
+  if (
+    [
+      "daily_limit_gb",
+      "monthly_limit_gb",
+      "billing_cycle_day",
+      "warning_pct",
+      "poll_interval_ms",
+      "screen_time_idle_seconds",
+      "screen_time_daily_goal_hours",
+    ].includes(key)
+  ) {
     return Number(val) || 0;
   }
-  if (["notifications_enabled", "include_wifi", "include_ethernet", "etw_enabled", "speedtest_enabled"].includes(key)) {
+  if (
+    [
+      "notifications_enabled",
+      "include_wifi",
+      "include_ethernet",
+      "etw_enabled",
+      "speedtest_enabled",
+      "screen_time_enabled",
+    ].includes(key)
+  ) {
     return Boolean(val);
   }
   return val;
@@ -201,6 +228,9 @@ export default function Settings({ settings, onSettingsUpdated }) {
       "poll_interval_ms",
       "etw_enabled",
       "speedtest_enabled",
+      "screen_time_enabled",
+      "screen_time_idle_seconds",
+      "screen_time_daily_goal_hours",
     ];
     for (const k of keys) {
       if (normalizeFormValue(k, form[k]) !== normalizeFormValue(k, settings[k])) {
@@ -257,6 +287,9 @@ export default function Settings({ settings, onSettingsUpdated }) {
         poll_interval_ms: Math.max(500, Math.min(10000, Number(form.poll_interval_ms) || 1000)),
         etw_enabled: Boolean(form.etw_enabled),
         speedtest_enabled: Boolean(form.speedtest_enabled),
+        screen_time_enabled: Boolean(form.screen_time_enabled ?? true),
+        screen_time_idle_seconds: Math.max(30, Math.min(3600, Number(form.screen_time_idle_seconds) || 180)),
+        screen_time_daily_goal_hours: Math.max(0, Math.min(24, Number(form.screen_time_daily_goal_hours) || 0)),
       });
       onSettingsUpdated?.(res.settings);
       setForm(res.settings);
@@ -303,12 +336,13 @@ export default function Settings({ settings, onSettingsUpdated }) {
     const labels = {
       session: "reset current session counters and peak speeds",
       alerts: "clear alert history",
-      history: "permanently delete ALL stored usage history from SQLite",
+      screen_time: "permanently delete ALL stored screen time history from SQLite",
+      history: "permanently delete ALL stored usage and screen time history from SQLite",
     };
     if (!window.confirm(`Are you sure you want to ${labels[scope]}?`)) return;
     try {
       await api.reset(scope);
-      showNotice(`Done: ${scope} reset.`);
+      showNotice(`Done: ${scope.replace("_", " ")} reset.`);
       await loadAlerts();
     } catch (err) {
       setError(err.message);
@@ -316,7 +350,7 @@ export default function Settings({ settings, onSettingsUpdated }) {
   };
 
   const unitMode = form.unit_mode || "decimal";
-  const appVersion = health?.version || "1.0.16";
+  const appVersion = health?.version || "1.0.17";
   const excludedAdapters = settings?.excluded_adapters || [];
   const activeMeta = ALL_ITEMS.find((i) => i.id === activeSection) || ALL_ITEMS[0];
 
@@ -769,6 +803,74 @@ export default function Settings({ settings, onSettingsUpdated }) {
             </section>
           )}
 
+          {activeSection === "screentime" && (
+            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+              <div className="card-head" style={{ marginBottom: 0 }}>
+                <div>
+                  <h2 className="card-title">Screen Time</h2>
+                  <p className="card-sub">
+                    Track total laptop active time and per-app foreground usage locally via native Windows APIs
+                  </p>
+                </div>
+                <span className="badge blue">Privacy-first</span>
+              </div>
+
+              <ToggleRow
+                title="Track laptop & app screen time"
+                desc="Records only process/app names and active durations. Window titles, URLs, and keystrokes are never collected."
+                checked={Boolean(form.screen_time_enabled ?? true)}
+                onChange={(v) => update("screen_time_enabled", v)}
+              />
+
+              <div className="form-grid">
+                <label className="field">
+                  <span className="field-label">Idle timeout</span>
+                  <select
+                    className="select"
+                    value={Number(form.screen_time_idle_seconds) || 180}
+                    onChange={(e) => update("screen_time_idle_seconds", Number(e.target.value))}
+                  >
+                    <option value={60}>1 minute</option>
+                    <option value={120}>2 minutes</option>
+                    <option value={180}>3 minutes (Recommended)</option>
+                    <option value={300}>5 minutes</option>
+                    <option value={600}>10 minutes</option>
+                    <option value={900}>15 minutes</option>
+                    <option value={1800}>30 minutes</option>
+                  </select>
+                  <span className="field-hint">Stops counting active time after no mouse/keyboard input.</span>
+                </label>
+
+                <label className="field">
+                  <span className="field-label">Daily screen time goal (hours)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="24"
+                    step="0.5"
+                    className="input"
+                    value={form.screen_time_daily_goal_hours ?? 0}
+                    onChange={(e) => update("screen_time_daily_goal_hours", e.target.value)}
+                  />
+                  <span className="field-hint">Set 0 to hide the daily goal progress bar.</span>
+                </label>
+              </div>
+
+              <div className="notice-banner" style={{ fontSize: 12.5 }}>
+                Screen time pauses automatically when the computer is locked, sleeping, or idle. On non-Windows hosts, NetTrack honestly reports tracking as unavailable instead of fabricating values.
+              </div>
+
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                <a className="btn" href={api.exportCsvUrl("screentime", 30)} download>
+                  <Download size={14} /> Export screen time CSV (30d)
+                </a>
+                <button type="button" className="btn btn-danger" onClick={() => handleReset("screen_time")}>
+                  <Trash2 size={14} /> Reset screen time history
+                </button>
+              </div>
+            </section>
+          )}
+
           {activeSection === "updates" && <UpdateCard unitMode={unitMode} />}
 
           {activeSection === "privacy" && (
@@ -805,6 +907,9 @@ export default function Settings({ settings, onSettingsUpdated }) {
                   </a>
                   <a className="btn" href={api.exportCsvUrl("apps", 30)} download>
                     <Download size={14} /> Export apps CSV (30d)
+                  </a>
+                  <a className="btn" href={api.exportCsvUrl("screentime", 30)} download>
+                    <Download size={14} /> Export screen time CSV (30d)
                   </a>
                   {desktopBridge?.openDataFolder && (
                     <button type="button" className="btn" onClick={() => desktopBridge.openDataFolder()}>

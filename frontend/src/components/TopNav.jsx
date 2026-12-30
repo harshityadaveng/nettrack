@@ -1,10 +1,11 @@
 import React from "react";
-import { Activity, BarChart3, AppWindow, Network, Settings, Snowflake } from "lucide-react";
+import { Activity, BarChart3, AppWindow, Clock, Network, Settings, Snowflake } from "lucide-react";
 
 const TABS = [
   { id: "overview", label: "Overview", icon: Activity },
   { id: "usage", label: "Data Usage", icon: BarChart3 },
   { id: "apps", label: "Applications", icon: AppWindow },
+  { id: "screentime", label: "Screen Time", icon: Clock },
   { id: "network", label: "Network", icon: Network },
   { id: "settings", label: "Settings", icon: Settings },
 ];
@@ -19,7 +20,10 @@ export default function TopNav({
   hasSeasonalTheme,
   showWinter,
   onToggleWinter,
+  showScreenTime = true,
 }) {
+  const visibleTabs = TABS.filter((t) => t.id !== "screentime" || showScreenTime);
+
   return (
     <div className="topnav-wrap">
       <header className="topnav">
@@ -35,7 +39,7 @@ export default function TopNav({
         </div>
 
         <nav className="nav-links" role="tablist" aria-label="NetTrack navigation">
-          {TABS.map(({ id, label, icon: Icon }) => {
+          {visibleTabs.map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
             return (
               <button

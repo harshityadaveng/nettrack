@@ -9,7 +9,7 @@ import { api } from "../services/api.js";
 import { usePolling } from "../hooks/usePolling.js";
 import { formatBytes, formatDuration, formatSpeed, formatTimestamp, splitHeroBytes } from "../utils/format.js";
 
-export default function Overview({ live, settings, onAckAlert, onNavigate }) {
+export default function Overview({ live, settings, onAckAlert, onNavigate, showScreenTime = true }) {
   const unitMode = settings?.unit_mode || "decimal";
   const [period, setPeriod] = useState("hourly");
   const [chartData, setChartData] = useState([]);
@@ -177,6 +177,65 @@ export default function Overview({ live, settings, onAckAlert, onNavigate }) {
           icon={Clock}
         />
       </div>
+
+      {showScreenTime && (
+        <button
+          type="button"
+          className="card"
+          onClick={() => onNavigate("screentime")}
+          style={{
+            width: "100%",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 16,
+            cursor: "pointer",
+            textAlign: "left",
+            padding: "14px 18px",
+            border: "1px solid var(--border)",
+            background: "var(--bg-card)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <span
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 10,
+                background: "rgba(65, 105, 225, 0.14)",
+                color: "#7EA6F6",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+              }}
+            >
+              <Clock size={16} />
+            </span>
+            <div>
+              <div style={{ fontSize: 12, color: "var(--text-secondary)", fontWeight: 500 }}>
+                Screen time today
+              </div>
+              <div className="mono" style={{ fontSize: 18, fontWeight: 700, color: "var(--text-main)", marginTop: 1 }}>
+                {formatDuration(live?.screen_time?.today_active_seconds || 0)}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <span className="text-muted" style={{ fontSize: 12.5 }}>
+              {live?.screen_time?.active_app
+                ? `Active now: ${live.screen_time.active_app}`
+                : live?.screen_time?.available === false
+                  ? "Windows foreground tracking only"
+                  : live?.screen_time?.enabled === false
+                    ? "Tracking disabled in Settings"
+                    : "Idle / waiting for foreground app"}
+            </span>
+            <span className="badge blue">View breakdown →</span>
+          </div>
+        </button>
+      )}
 
       <section className="card">
         <div className="card-head">

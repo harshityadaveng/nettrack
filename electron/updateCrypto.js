@@ -18,6 +18,7 @@ const ALLOWED_FEATURE_FLAGS = new Set([
   "compactOverviewCards",
   "showDailyProjection",
   "showWidgetGlow",
+  "showScreenTime",
 ]);
 const ALLOWED_TEXT_KEYS = new Set([
   "overviewSubtitle",

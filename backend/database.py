@@ -29,6 +29,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "poll_interval_ms": 1000,
     "etw_enabled": True,
     "speedtest_enabled": True,
+    "screen_time_enabled": True,
+    "screen_time_idle_seconds": 180,
+    "screen_time_daily_goal_hours": 0.0,
 }
 
 
@@ -128,6 +131,25 @@ class NetTrackDatabase:
                     last_tx_raw INTEGER NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS screen_time_hourly (
+                    bucket TEXT PRIMARY KEY,
+                    active_seconds INTEGER NOT NULL DEFAULT 0,
+                    idle_seconds INTEGER NOT NULL DEFAULT 0,
+                    sessions INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS screen_time_apps_daily (
+                    date TEXT NOT NULL,
+                    process_name TEXT NOT NULL,
+                    app_name TEXT NOT NULL,
+                    active_seconds INTEGER NOT NULL DEFAULT 0,
+                    sessions INTEGER NOT NULL DEFAULT 0,
+                    last_seen TEXT NOT NULL,
+                    PRIMARY KEY (date, process_name)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_screen_time_apps_date ON screen_time_apps_daily(date);
                 """
             )
             for key, val in DEFAULT_SETTINGS.items():
@@ -489,12 +511,184 @@ class NetTrackDatabase:
             self.conn.execute("DELETE FROM alerts")
             self.conn.commit()
 
+    def clear_screen_time(self) -> None:
+        with self.lock:
+            self.conn.execute("DELETE FROM screen_time_hourly")
+            self.conn.execute("DELETE FROM screen_time_apps_daily")
+            self.conn.commit()
+
     def clear_history(self) -> None:
         with self.lock:
             self.conn.execute("DELETE FROM hourly_usage")
             self.conn.execute("DELETE FROM app_usage_daily")
             self.conn.execute("DELETE FROM alerts")
+            self.conn.execute("DELETE FROM screen_time_hourly")
+            self.conn.execute("DELETE FROM screen_time_apps_daily")
             self.conn.commit()
+
+    # ------------------------------------------------------------------
+    # Screen time persistence (full laptop + app-wise)
+    # ------------------------------------------------------------------
+
+    def record_screen_time(
+        self,
+        timestamp: dt.datetime,
+        active_seconds: int,
+        idle_seconds: int,
+        process_name: str | None = None,
+        app_name: str | None = None,
+        sessions: int = 0,
+    ) -> None:
+        act = max(0, int(active_seconds))
+        idl = max(0, int(idle_seconds))
+        sess = max(0, int(sessions))
+        if act == 0 and idl == 0 and sess == 0:
+            return
+        bucket = timestamp.strftime("%Y-%m-%d %H:00")
+        date_str = timestamp.date().isoformat()
+        now_iso = timestamp.isoformat(timespec="seconds")
+        with self.lock:
+            self.conn.execute(
+                """
+                INSERT INTO screen_time_hourly (bucket, active_seconds, idle_seconds, sessions)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(bucket) DO UPDATE SET
+                    active_seconds = active_seconds + excluded.active_seconds,
+                    idle_seconds = idle_seconds + excluded.idle_seconds,
+                    sessions = sessions + excluded.sessions
+                """,
+                (bucket, act, idl, sess),
+            )
+            if process_name and (act > 0 or sess > 0):
+                self.conn.execute(
+                    """
+                    INSERT INTO screen_time_apps_daily
+                        (date, process_name, app_name, active_seconds, sessions, last_seen)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(date, process_name) DO UPDATE SET
+                        app_name = excluded.app_name,
+                        active_seconds = active_seconds + excluded.active_seconds,
+                        sessions = sessions + excluded.sessions,
+                        last_seen = excluded.last_seen
+                    """,
+                    (date_str, process_name, app_name or process_name, act, sess, now_iso),
+                )
+            self.conn.commit()
+
+    def get_screen_time_hourly(self, day: dt.date) -> list[dict[str, Any]]:
+        day_str = day.isoformat()
+        with self.lock:
+            rows = self.conn.execute(
+                """
+                SELECT bucket, active_seconds, idle_seconds, sessions
+                FROM screen_time_hourly
+                WHERE bucket >= ? AND bucket <= ?
+                """,
+                (f"{day_str} 00:00", f"{day_str} 23:59"),
+            ).fetchall()
+        by_bucket = {
+            r["bucket"]: (int(r["active_seconds"]), int(r["idle_seconds"]), int(r["sessions"]))
+            for r in rows
+        }
+        result = []
+        for h in range(24):
+            key = f"{day_str} {h:02d}:00"
+            act, idl, sess = by_bucket.get(key, (0, 0, 0))
+            result.append({
+                "key": key,
+                "label": f"{h:02d}:00",
+                "active_seconds": act,
+                "idle_seconds": idl,
+                "sessions": sess,
+            })
+        return result
+
+    def get_screen_time_daily(self, start_date: dt.date, end_date: dt.date) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                """
+                SELECT SUBSTR(bucket, 1, 10) AS day,
+                       SUM(active_seconds) AS active_seconds,
+                       SUM(idle_seconds) AS idle_seconds,
+                       SUM(sessions) AS sessions
+                FROM screen_time_hourly
+                WHERE SUBSTR(bucket, 1, 10) >= ? AND SUBSTR(bucket, 1, 10) <= ?
+                GROUP BY day
+                """,
+                (start_date.isoformat(), end_date.isoformat()),
+            ).fetchall()
+        by_day = {
+            r["day"]: (int(r["active_seconds"] or 0), int(r["idle_seconds"] or 0), int(r["sessions"] or 0))
+            for r in rows
+        }
+        days_count = (end_date - start_date).days + 1
+        result = []
+        for i in range(days_count):
+            d = start_date + dt.timedelta(days=i)
+            ds = d.isoformat()
+            act, idl, sess = by_day.get(ds, (0, 0, 0))
+            label = d.strftime("%a") if days_count <= 7 else d.strftime("%b %d")
+            result.append({
+                "key": ds,
+                "label": label,
+                "active_seconds": act,
+                "idle_seconds": idl,
+                "sessions": sess,
+            })
+        return result
+
+    def get_screen_time_totals(self, start_date: dt.date, end_date: dt.date) -> dict[str, int]:
+        with self.lock:
+            row = self.conn.execute(
+                """
+                SELECT COALESCE(SUM(active_seconds), 0) AS active_seconds,
+                       COALESCE(SUM(idle_seconds), 0) AS idle_seconds,
+                       COALESCE(SUM(sessions), 0) AS sessions,
+                       COUNT(DISTINCT CASE WHEN active_seconds > 0 THEN SUBSTR(bucket, 1, 10) END) AS active_days
+                FROM screen_time_hourly
+                WHERE SUBSTR(bucket, 1, 10) >= ? AND SUBSTR(bucket, 1, 10) <= ?
+                """,
+                (start_date.isoformat(), end_date.isoformat()),
+            ).fetchone()
+        act = int(row["active_seconds"] or 0)
+        idl = int(row["idle_seconds"] or 0)
+        return {
+            "active_seconds": act,
+            "idle_seconds": idl,
+            "total_seconds": act + idl,
+            "sessions": int(row["sessions"] or 0),
+            "active_days": int(row["active_days"] or 0),
+        }
+
+    def get_screen_time_apps(self, start_date: str, end_date: str) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.conn.execute(
+                """
+                SELECT process_name,
+                       MAX(app_name) AS app_name,
+                       SUM(active_seconds) AS active_seconds,
+                       SUM(sessions) AS sessions,
+                       MAX(last_seen) AS last_seen
+                FROM screen_time_apps_daily
+                WHERE date >= ? AND date <= ?
+                GROUP BY process_name
+                ORDER BY SUM(active_seconds) DESC
+                """,
+                (start_date, end_date),
+            ).fetchall()
+        total_active = sum(int(r["active_seconds"] or 0) for r in rows)
+        result = []
+        for r in rows:
+            secs = int(r["active_seconds"] or 0)
+            result.append({
+                "process_name": r["process_name"],
+                "app_name": r["app_name"],
+                "active_seconds": secs,
+                "share_pct": round((secs / total_active) * 100.0, 2) if total_active > 0 else 0.0,
+                "sessions": int(r["sessions"] or 0),
+                "last_seen": r["last_seen"],
+            })
+        return result
 
     def export_rows(self, start_bucket: str | None = None, end_bucket: str | None = None) -> list[dict[str, Any]]:
         clauses = []

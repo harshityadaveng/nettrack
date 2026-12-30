@@ -16,9 +16,12 @@ from typing import Any
 from app_monitor import AppMonitor
 from database import NetTrackDatabase, compute_billing_cycle
 from monitor import NetworkMonitor
+from screen_time import ScreenTimeMonitor
 from services.alerts import evaluate_alerts
 
 logger = logging.getLogger("nettrack.collector")
+
+SCREEN_TIME_FLUSH_SECONDS = 5.0
 
 
 class BackgroundCollector:
@@ -27,6 +30,10 @@ class BackgroundCollector:
         settings = db.get_settings()
         self.net = NetworkMonitor()
         self.apps = AppMonitor(etw_enabled=bool(settings.get("etw_enabled", True)))
+        self.screen_time = ScreenTimeMonitor(
+            enabled=bool(settings.get("screen_time_enabled", True)),
+            idle_threshold_seconds=int(settings.get("screen_time_idle_seconds", 180)),
+        )
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.RLock()
@@ -44,6 +51,12 @@ class BackgroundCollector:
         self.last_updated: dt.datetime | None = None
         self.sparkline: deque[dict[str, Any]] = deque(maxlen=60)
         self._last_alert_check = 0.0
+
+        # Batched screen time accumulators (preserve fractional seconds across ticks)
+        self._st_active_by_app: dict[str, tuple[str, float]] = {}
+        self._st_sessions_by_app: dict[str, tuple[str, int]] = {}
+        self._st_idle_acc = 0.0
+        self._st_last_flush = time.monotonic()
 
     def set_paused(self, paused: bool) -> None:
         with self._lock:
@@ -67,6 +80,7 @@ class BackgroundCollector:
         self._stop_event.set()
         if self._thread:
             self._thread.join(timeout=3.0)
+        self._flush_screen_time(dt.datetime.now(), force=True)
         self.apps.stop()
         logger.info("NetTrack background collector stopped.")
 
@@ -98,8 +112,14 @@ class BackgroundCollector:
 
         # Always sample so raw baselines advance and resuming never creates a fake spike
         snap = self.net.sample()
+        st_tick = self.screen_time.sample(
+            paused=self.paused,
+            enabled=bool(settings.get("screen_time_enabled", True)),
+            idle_threshold_seconds=int(settings.get("screen_time_idle_seconds", 180)),
+        )
         if self.paused:
             self.apps.sample_and_collect_deltas()
+            self._flush_screen_time(now, force=True)
             with self._lock:
                 self.online = bool(snap["online"])
                 self.latency_ms = snap["latency_ms"]
@@ -107,6 +127,22 @@ class BackgroundCollector:
                 self.live_tx_bps = 0.0
                 self.last_updated = now
             return
+
+        # Accumulate real foreground screen time (only integer seconds are flushed in batches)
+        with self._lock:
+            if st_tick.active_seconds > 0 and st_tick.process_name:
+                proc_key = st_tick.process_name
+                app_label = st_tick.app_name or proc_key
+                _, prev_acc = self._st_active_by_app.get(proc_key, (app_label, 0.0))
+                self._st_active_by_app[proc_key] = (app_label, prev_acc + st_tick.active_seconds)
+            if st_tick.is_new_session and st_tick.process_name:
+                proc_key = st_tick.process_name
+                app_label = st_tick.app_name or proc_key
+                _, prev_sess = self._st_sessions_by_app.get(proc_key, (app_label, 0))
+                self._st_sessions_by_app[proc_key] = (app_label, prev_sess + 1)
+            if st_tick.idle_seconds > 0:
+                self._st_idle_acc += st_tick.idle_seconds
+        self._flush_screen_time(now, force=st_tick.is_new_session)
 
         rx_speed = 0.0
         tx_speed = 0.0
@@ -161,6 +197,47 @@ class BackgroundCollector:
             self._last_alert_check = mono
             self._check_alerts(now.date(), settings)
 
+    def _flush_screen_time(self, timestamp: dt.datetime, force: bool = False) -> None:
+        mono = time.monotonic()
+        if not force and (mono - self._st_last_flush) < SCREEN_TIME_FLUSH_SECONDS:
+            return
+        to_write: list[tuple[int, int, str | None, str | None, int]] = []
+        with self._lock:
+            self._st_last_flush = mono
+            idle_whole = int(self._st_idle_acc)
+            if idle_whole > 0:
+                self._st_idle_acc -= idle_whole
+                to_write.append((0, idle_whole, None, None, 0))
+            keys = set(self._st_active_by_app.keys()) | set(self._st_sessions_by_app.keys())
+            for proc_key in keys:
+                app_label, acc = self._st_active_by_app.get(proc_key, ("", 0.0))
+                sess_label, sess = self._st_sessions_by_app.get(proc_key, ("", 0))
+                whole = int(acc)
+                if whole > 0 or sess > 0:
+                    rem = acc - whole
+                    if rem > 1e-6:
+                        self._st_active_by_app[proc_key] = (app_label or sess_label or proc_key, rem)
+                    else:
+                        self._st_active_by_app.pop(proc_key, None)
+                    self._st_sessions_by_app.pop(proc_key, None)
+                    to_write.append((whole, 0, proc_key, app_label or sess_label or proc_key, sess))
+        for act_s, idl_s, proc_name, app_name, sess in to_write:
+            self.db.record_screen_time(
+                timestamp=timestamp,
+                active_seconds=act_s,
+                idle_seconds=idl_s,
+                process_name=proc_name,
+                app_name=app_name,
+                sessions=sess,
+            )
+
+    def reset_screen_time(self) -> None:
+        with self._lock:
+            self._st_active_by_app.clear()
+            self._st_sessions_by_app.clear()
+            self._st_idle_acc = 0.0
+            self._st_last_flush = time.monotonic()
+
     def _check_alerts(self, today: dt.date, settings: dict[str, Any]) -> None:
         allowed = self.allowed_types(settings)
         excluded = settings.get("excluded_adapters") or []
@@ -197,6 +274,7 @@ class BackgroundCollector:
         week_start = today - dt.timedelta(days=6)
         week_tot = self.db.get_totals_between(f"{week_start.isoformat()} 00:00", f"{today.isoformat()} 23:59", allowed, excluded)
         cycle_tot = self.db.get_totals_between(f"{cycle['start']} 00:00", f"{cycle['end']} 23:59", allowed, excluded)
+        st_today = self.db.get_screen_time_totals(today, today)
 
         unit_div = 1024**3 if settings.get("unit_mode") == "binary" else 1000**3
         daily_limit = int(float(settings.get("daily_limit_gb", 0)) * unit_div)
@@ -211,6 +289,8 @@ class BackgroundCollector:
         )
 
         with self._lock:
+            pending_active = int(sum(v[1] for v in self._st_active_by_app.values()))
+            pending_idle = int(self._st_idle_acc)
             return {
                 "online": self.online,
                 "paused": self.paused,
@@ -246,6 +326,11 @@ class BackgroundCollector:
                 },
                 "unacked_alerts": self.db.get_alerts(limit=5, only_unacked=True),
                 "app_monitor": self.apps.get_status_info(),
+                "screen_time": {
+                    **self.screen_time.get_status_info(),
+                    "today_active_seconds": st_today["active_seconds"] + pending_active,
+                    "today_idle_seconds": st_today["idle_seconds"] + pending_idle,
+                },
                 "uptime_seconds": int((now - self.started_at).total_seconds()),
                 "updated_at": (self.last_updated or now).isoformat(timespec="seconds"),
             }

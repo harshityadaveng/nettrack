@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from database import DEFAULT_DB_PATH, NetTrackDatabase, compute_billing_cycle
 from models import AckAlertRequest, PauseRequest, ResetRequest, SettingsUpdate
 from services.collector import BackgroundCollector
-from services.exporter import build_apps_csv, build_usage_csv
+from services.exporter import build_apps_csv, build_screentime_csv, build_usage_csv
 from services.speedtest_svc import run_speed_test, stream_speed_test
 
 
@@ -341,6 +341,77 @@ def get_apps_usage(
     }
 
 
+@app.get("/api/screentime/summary")
+def get_screentime_summary(
+    range: Literal["today", "7d", "30d"] = Query(default="today"),
+    date: str | None = Query(default=None, description="Optional YYYY-MM-DD for hourly view"),
+) -> dict:
+    try:
+        anchor = dt.date.fromisoformat(date) if date else dt.date.today()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
+
+    if range == "7d":
+        start = anchor - dt.timedelta(days=6)
+        span_days = 7
+    elif range == "30d":
+        start = anchor - dt.timedelta(days=29)
+        span_days = 30
+    else:
+        start = anchor
+        span_days = 1
+
+    settings = db.get_settings()
+    totals = db.get_screen_time_totals(start, anchor)
+    hourly = db.get_screen_time_hourly(anchor)
+    daily = db.get_screen_time_daily(start, anchor)
+    apps = db.get_screen_time_apps(start.isoformat(), anchor.isoformat())
+
+    active_days = max(1, totals["active_days"]) if totals["active_seconds"] > 0 else 0
+    daily_avg_seconds = int(totals["active_seconds"] / active_days) if active_days > 0 else 0
+    goal_hours = float(settings.get("screen_time_daily_goal_hours", 0.0) or 0.0)
+    goal_seconds = int(goal_hours * 3600)
+    today_tot = db.get_screen_time_totals(anchor, anchor) if range != "today" else totals
+    goal_pct = round((today_tot["active_seconds"] / goal_seconds) * 100.0, 2) if goal_seconds > 0 else 0.0
+
+    # Include un-flushed in-memory seconds when viewing today so the live view stays smooth
+    status = collector.screen_time.get_status_info()
+    if anchor == dt.date.today():
+        with collector._lock:
+            pending_active = int(sum(v[1] for v in collector._st_active_by_app.values()))
+            pending_idle = int(collector._st_idle_acc)
+        if pending_active or pending_idle:
+            totals = {
+                **totals,
+                "active_seconds": totals["active_seconds"] + pending_active,
+                "idle_seconds": totals["idle_seconds"] + pending_idle,
+                "total_seconds": totals["total_seconds"] + pending_active + pending_idle,
+            }
+            if goal_seconds > 0:
+                base_today_act = today_tot["active_seconds"] + pending_active
+                goal_pct = round((base_today_act / goal_seconds) * 100.0, 2)
+
+    return {
+        "range": range,
+        "date": anchor.isoformat(),
+        "start": start.isoformat(),
+        "end": anchor.isoformat(),
+        "span_days": span_days,
+        "status": status,
+        "totals": {
+            **totals,
+            "daily_avg_seconds": daily_avg_seconds,
+            "daily_goal_seconds": goal_seconds,
+            "daily_goal_hours": goal_hours,
+            "goal_pct": goal_pct,
+        },
+        "hourly": hourly,
+        "daily": daily,
+        "apps": apps,
+        "top_app": apps[0] if apps else None,
+    }
+
+
 @app.get("/api/settings")
 def get_settings() -> dict:
     return db.get_settings()
@@ -397,7 +468,7 @@ def stream_speedtest() -> StreamingResponse:
 
 @app.get("/api/export/csv")
 def export_csv(
-    scope: Literal["usage", "apps"] = Query(default="usage"),
+    scope: Literal["usage", "apps", "screentime"] = Query(default="usage"),
     days: int = Query(default=30, ge=1, le=365),
 ) -> Response:
     today = dt.date.today()
@@ -406,6 +477,10 @@ def export_csv(
         rows = db.get_app_usage(start.isoformat(), today.isoformat())
         csv_text = build_apps_csv(rows)
         filename = f"nettrack-apps-{today.isoformat()}.csv"
+    elif scope == "screentime":
+        rows = db.get_screen_time_apps(start.isoformat(), today.isoformat())
+        csv_text = build_screentime_csv(rows)
+        filename = f"nettrack-screentime-{today.isoformat()}.csv"
     else:
         rows = db.export_rows(f"{start.isoformat()} 00:00", f"{today.isoformat()} 23:59")
         csv_text = build_usage_csv(rows)
@@ -454,9 +529,13 @@ def reset_data(payload: ResetRequest) -> dict:
         collector.reset_session()
     elif payload.scope == "alerts":
         db.clear_alerts()
+    elif payload.scope == "screen_time":
+        db.clear_screen_time()
+        collector.reset_screen_time()
     elif payload.scope == "history":
         db.clear_history()
         collector.reset_session()
+        collector.reset_screen_time()
     return {"ok": True, "live": collector.get_live_snapshot()}
 
 

@@ -24,6 +24,9 @@ class SettingsPayload(BaseModel):
     poll_interval_ms: int = Field(default=1000, ge=500, le=10_000)
     etw_enabled: bool = True
     speedtest_enabled: bool = True
+    screen_time_enabled: bool = True
+    screen_time_idle_seconds: int = Field(default=180, ge=30, le=3600)
+    screen_time_daily_goal_hours: float = Field(default=0.0, ge=0, le=24)
 
 
 class SettingsUpdate(BaseModel):
@@ -39,10 +42,13 @@ class SettingsUpdate(BaseModel):
     poll_interval_ms: Optional[int] = Field(default=None, ge=500, le=10_000)
     etw_enabled: Optional[bool] = None
     speedtest_enabled: Optional[bool] = None
+    screen_time_enabled: Optional[bool] = None
+    screen_time_idle_seconds: Optional[int] = Field(default=None, ge=30, le=3600)
+    screen_time_daily_goal_hours: Optional[float] = Field(default=None, ge=0, le=24)
 
 
 class ResetRequest(BaseModel):
-    scope: Literal["session", "alerts", "history"] = "session"
+    scope: Literal["session", "alerts", "screen_time", "history"] = "session"
 
 
 class AckAlertRequest(BaseModel):

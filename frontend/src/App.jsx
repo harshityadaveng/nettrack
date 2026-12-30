@@ -4,11 +4,14 @@ import { FestiveBanner, WinterSnowfall } from "./components/WinterDecoration.jsx
 import Overview from "./pages/Overview.jsx";
 import DataUsage from "./pages/DataUsage.jsx";
 import Applications from "./pages/Applications.jsx";
+import ScreenTime from "./pages/ScreenTime.jsx";
 import Network from "./pages/Network.jsx";
 import Settings from "./pages/Settings.jsx";
 import { api } from "./services/api.js";
 import { usePolling } from "./hooks/usePolling.js";
 import { useHotUpdate } from "./hooks/useHotUpdate.js";
+
+const VALID_TABS = ["overview", "usage", "apps", "screentime", "network", "settings"];
 
 const SNOW_PREF_KEY = "nettrack_winter_snow";
 const DISMISS_PREF_KEY = "nettrack_dismissed_announcement";
@@ -37,13 +40,13 @@ function getBuiltinSeasonalAnnouncement() {
 export default function App() {
   const [activeTab, setActiveTab] = useState(() => {
     const h = window.location.hash.replace("#", "").toLowerCase();
-    return ["overview", "usage", "apps", "network", "settings"].includes(h) ? h : "overview";
+    return VALID_TABS.includes(h) ? h : "overview";
   });
 
   useEffect(() => {
     const onHashChange = () => {
       const h = window.location.hash.replace("#", "").toLowerCase();
-      if (["overview", "usage", "apps", "network", "settings"].includes(h)) {
+      if (VALID_TABS.includes(h)) {
         setActiveTab(h);
       }
     };
@@ -182,6 +185,7 @@ export default function App() {
         hasSeasonalTheme={hasSeasonal}
         showWinter={bannerVisible}
         onToggleWinter={handleToggleWinterFromNav}
+        showScreenTime={Boolean(featureFlags.showScreenTime)}
       />
 
       <main className="page-container">
@@ -231,10 +235,23 @@ export default function App() {
             settings={settings}
             onAckAlert={handleAckAlert}
             onNavigate={setActiveTab}
+            showScreenTime={Boolean(featureFlags.showScreenTime)}
           />
         )}
         {activeTab === "usage" && <DataUsage settings={settings} />}
         {activeTab === "apps" && <Applications settings={settings} />}
+        {activeTab === "screentime" && featureFlags.showScreenTime && (
+          <ScreenTime settings={settings} />
+        )}
+        {activeTab === "screentime" && !featureFlags.showScreenTime && (
+          <Overview
+            live={live}
+            settings={settings}
+            onAckAlert={handleAckAlert}
+            onNavigate={setActiveTab}
+            showScreenTime={false}
+          />
+        )}
         {activeTab === "network" && (
           <Network settings={settings} onSettingsUpdated={setSettings} />
         )}

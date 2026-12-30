@@ -39,6 +39,11 @@ export const api = {
   adapters: () => request("/api/network/adapters"),
   activeApps: () => request("/api/apps"),
   appUsage: (range = "today") => request(`/api/apps/usage?range=${encodeURIComponent(range)}`),
+  screenTimeSummary: (range = "today", date = "") => {
+    const qs = new URLSearchParams({ range });
+    if (date) qs.set("date", date);
+    return request(`/api/screentime/summary?${qs.toString()}`);
+  },
   getSettings: () => request("/api/settings"),
   saveSettings: (patch) =>
     request("/api/settings", {

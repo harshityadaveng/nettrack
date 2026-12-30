@@ -19,6 +19,7 @@ export const DEFAULT_FEATURE_FLAGS = Object.freeze({
   compactOverviewCards: false,
   showDailyProjection: true,
   showWidgetGlow: true,
+  showScreenTime: true,
 });
 
 export const STAGING_FEATURE_FLAGS = Object.freeze({
