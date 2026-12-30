@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [1.0.18-beta.2] — 2026-12-30 *(Beta Pre-Release)*
+
+### Added
+- **Calm human-centered redesign with AMOLED black theme** (from staging commit `9847558` / run `52786115083`), published as a GitHub Pre-Release (`--prerelease`) so existing `v1.0.17` users are unaffected.
+
 ## [1.0.17] — 2026-12-30
 
 ### Added

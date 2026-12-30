@@ -159,7 +159,7 @@ export default function UpdateCard({ unitMode = "decimal" }) {
   };
 
   const major = smart?.major;
-  const appVersion = smart?.appVersion || info?.current_version || "1.0.17";
+  const appVersion = smart?.appVersion || info?.current_version || "1.0.18-beta.2";
   const hotVersion = smart?.hotUpdateVersion || "1.0.0";
   const status = major?.status && major.status !== "idle" ? major.status : info?.status || "idle";
   const latestVersion = major?.latestVersion || info?.latest_version || null;
