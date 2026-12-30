@@ -409,7 +409,7 @@ export default function App() {
           collapsed={railCollapsed}
           onToggleCollapse={toggleRailCollapse}
           showScreenTime={showScreenTime}
-          appVersion={live?.version || "1.0.17"}
+          appVersion={live?.version || "1.0.18-beta.1"}
           paused={Boolean(live?.paused)}
           onTogglePause={handleTogglePause}
           theme={effectiveTheme}

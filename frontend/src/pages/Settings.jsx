@@ -357,7 +357,7 @@ export default function Settings({
   };
 
   const unitMode = form.unit_mode || "decimal";
-  const appVersion = health?.version || "1.0.17";
+  const appVersion = health?.version || "1.0.18-beta.1";
   const excludedAdapters = settings?.excluded_adapters || [];
   const activeMeta = ALL_ITEMS.find((i) => i.id === activeSection) || ALL_ITEMS[0];
 

@@ -308,7 +308,7 @@ async function runTests() {
     const pkg = JSON.parse(fs.readFileSync(path.resolve("electron/package.json"), "utf8"));
     const verPy = fs.readFileSync(path.resolve("backend/version.py"), "utf8");
     const iss = fs.readFileSync(path.resolve("windows/installer.iss"), "utf8");
-    assert.strictEqual(pkg.version, "1.0.17");
+    assert.strictEqual(pkg.version, "1.0.18-beta.1");
     assert.ok(verPy.includes(`APP_VERSION = "${pkg.version}"`));
     assert.ok(iss.includes(`#define MyAppVersion "${pkg.version}"`));
 

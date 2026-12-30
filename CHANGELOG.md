@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [1.0.18-beta.1] — 2026-12-30 *(Beta Pre-Release)*
+
+### Added
+- **Bento Command Center Preview UI** (`useNewShellUI` flag — enabled automatically in beta/pre-release builds, with a 1-click **Classic Topbar ↔ Bento Command Center** switch in **Settings → General** and `Ctrl+K`).
+  - Collapsible grouped left rail (`MONITOR`, `INSIGHTS`, `SYSTEM`) with quick Live/Pause, Dark/Light, and Widget On/Off controls.
+  - 3-card Bento Overview hero (`Live throughput` with inline sparkline, `Billing cycle data` ring, `Screen time today` ring), compact connection status strip, and unified `Live / Data Usage / Screen Time` analytics card.
+  - Cohesive Blue (`#2998FF`) ↓ Download / Emerald (`#20D99A`) ↑ Upload chart colors matching the floating/taskbar widget, Dark/Light/System theme support, monogram `AppAvatar` badges, dashed Screen Time daily goal line, and slim expandable New Year strip.
+- GitHub Actions prerelease support in `.github/workflows/build-windows.yml` (tags containing `-alpha`, `-beta`, or `-rc` publish as GitHub Pre-releases so `/releases/latest` ignores them).
+
 ## [1.0.17] — 2026-12-30
 
 ### Added

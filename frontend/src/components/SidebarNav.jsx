@@ -43,7 +43,7 @@ export default function SidebarNav({
   collapsed,
   onToggleCollapse,
   showScreenTime = true,
-  appVersion = "1.0.17",
+  appVersion = "1.0.18-beta.1",
   paused = false,
   onTogglePause,
   theme = "dark",
