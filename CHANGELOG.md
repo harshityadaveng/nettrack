@@ -5,6 +5,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+## [1.0.18-beta.3] — 2026-12-30 *(Beta Pre-Release)*
+
+### Added
+- **Full Main `1.0.17` feature parity inside Beta.2's calm AMOLED black design:**
+  - `Overview`: Restored dismissible `AlertBanner`, compact live DL/UL/Session/Adapter KPI strip, `Hourly`/`Daily`/`Weekly`/`Monthly` analytics switcher, and 60s `LiveSpeedChart`.
+  - `DataUsage`: Restored historical `UsageBarChart` (`Hourly`/`Daily`/`Weekly`/`Monthly`, date picker, `Stacked`/`Side-by-side`), detailed breakdown table, and `Year CSV` export.
+  - `Applications`: Restored range selector (`Today`/`7D`/`30D`), `Export CSV`, honest ETW status banner, reconciliation KPIs, search & sort, `AppShareChart`, `Protocols`/`Attribution` columns, and ETW setup guide alongside merged `Screen time` column.
+  - `ScreenTime`: Restored range selector (`Today`/`7D`/`30D`), `Export CSV`, `Live foreground state` card, hourly/daily `ScreenTimeChart` (active vs idle), and searchable/sortable full `All apps` table.
+  - `Network`: Restored live streaming `SpeedometerGauge` speed test (`/api/speedtest/stream`) and full `Network adapters` grid with virtual toggle & `Include`/`Exclude` persistence.
+  - `Settings`: Restored sidebar search, group headings, version footer, `50/75/90/100%` milestone tiles, ETW restart banner, custom daily goal hours input, and About monitoring notes.
+  - `TopNav`: Deep-linked Update badge directly to `settings → updates`.
+
 ## [1.0.18-beta.2] — 2026-12-30 *(Beta Pre-Release)*
 
 ### Added

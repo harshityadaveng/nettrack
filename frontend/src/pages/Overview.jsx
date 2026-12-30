@@ -7,9 +7,12 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import AlertBanner from "../components/AlertBanner.jsx";
+import LiveSpeedChart from "../charts/LiveSpeedChart.jsx";
+import UsageBarChart from "../charts/UsageBarChart.jsx";
 import { api } from "../services/api.js";
 import { usePolling } from "../hooks/usePolling.js";
-import { formatBytes, formatDuration } from "../utils/format.js";
+import { formatBytes, formatDuration, formatSpeed } from "../utils/format.js";
 
 function formatShortHoursMinutes(seconds) {
   const s = Math.max(0, Math.floor(Number(seconds) || 0));
@@ -45,34 +48,54 @@ function HourlyTooltip({ active, payload }) {
   );
 }
 
-export default function Overview({ live, settings, onNavigate, showScreenTime = true }) {
+export default function Overview({ live, settings, onAckAlert, onNavigate, showScreenTime = true }) {
   const unitMode = settings?.unit_mode || "decimal";
+  const [period, setPeriod] = useState("hourly");
   const [hourlySeries, setHourlySeries] = useState([]);
+  const [periodSeries, setPeriodSeries] = useState([]);
+  const [periodTotal, setPeriodTotal] = useState(0);
   const [stWeek, setStWeek] = useState(null);
   const [stToday, setStToday] = useState(null);
 
   const loadData = useCallback(async () => {
     try {
-      const [hRes, stWeekRes, stTodayRes] = await Promise.all([
-        api.hourlyUsage(),
+      const periodReq =
+        period === "hourly"
+          ? api.hourlyUsage()
+          : period === "daily"
+            ? api.dailyUsage(14)
+            : period === "weekly"
+              ? api.weeklyUsage(8)
+              : api.monthlyUsage(12);
+
+      const [pRes, stWeekRes, stTodayRes] = await Promise.all([
+        periodReq,
         showScreenTime ? api.screenTimeSummary("7d") : Promise.resolve(null),
         showScreenTime ? api.screenTimeSummary("today") : Promise.resolve(null),
       ]);
-      setHourlySeries(hRes?.series || []);
+      if (period === "hourly") {
+        setHourlySeries(pRes?.series || []);
+      }
+      setPeriodSeries(pRes?.series || []);
+      setPeriodTotal(pRes?.summary?.total || 0);
       if (stWeekRes) setStWeek(stWeekRes);
       if (stTodayRes) setStToday(stTodayRes);
     } catch {
       // handled cleanly by parent banner
     }
-  }, [showScreenTime]);
+  }, [period, showScreenTime]);
 
   usePolling(loadData, 10_000, true);
 
   const totals = live?.totals || {
+    session: { rx: 0, tx: 0, total: 0 },
     today: { rx: 0, tx: 0, total: 0 },
+    week: { rx: 0, tx: 0, total: 0 },
     monthly: { rx: 0, tx: 0, total: 0 },
   };
   const limits = live?.limits || {};
+  const speed = live?.speed || { download_bps: 0, upload_bps: 0, peak_download_bps: 0, peak_upload_bps: 0 };
+  const adapter = live?.active_adapter;
   const online = live?.online ?? true;
   const warningPct = Number(settings?.warning_pct ?? 80);
 
@@ -165,7 +188,6 @@ export default function Overview({ live, settings, onNavigate, showScreenTime = 
     const recent = daily.slice(-5);
     const hasGoal = goalSeconds > 0;
 
-    // Count consecutive days under goal counting backward from today
     let count = 0;
     if (hasGoal) {
       for (let i = daily.length - 1; i >= 0; i -= 1) {
@@ -208,7 +230,10 @@ export default function Overview({ live, settings, onNavigate, showScreenTime = 
         <p className="rd-subtitle">{subtitle}</p>
       </header>
 
-      {/* Top 3 summary cards */}
+      {/* Restored from v1.0.17: dismissible threshold alerts */}
+      <AlertBanner alerts={live?.unacked_alerts || []} onAck={onAckAlert} />
+
+      {/* Top 3 summary cards (Beta.2 calm design preserved) */}
       <section className="rd-grid-3" aria-label="Today summary">
         <button type="button" className="rd-kpi-card" onClick={() => onNavigate("usage")}>
           <span className="rd-kpi-label">Data left today</span>
@@ -284,38 +309,98 @@ export default function Overview({ live, settings, onNavigate, showScreenTime = 
         </button>
       </section>
 
-      {/* Bottom split: Hourly chart + Streak & Worth knowing */}
+      {/* Restored from v1.0.17: compact live speed & session KPI row */}
+      <section className="rd-grid-4" aria-label="Live speeds and session">
+        <div className="rd-kpi-card" style={{ gap: 6 }}>
+          <span className="rd-kpi-label">Download speed</span>
+          <span className="rd-kpi-value compact mono" style={{ color: "var(--blue-highlight)" }}>
+            {formatSpeed(speed.download_bps, unitMode)}
+          </span>
+          <span className="rd-kpi-foot">Peak: {formatSpeed(speed.peak_download_bps, unitMode)}</span>
+        </div>
+
+        <div className="rd-kpi-card" style={{ gap: 6 }}>
+          <span className="rd-kpi-label">Upload speed</span>
+          <span className="rd-kpi-value compact mono" style={{ color: "var(--mint)" }}>
+            {formatSpeed(speed.upload_bps, unitMode)}
+          </span>
+          <span className="rd-kpi-foot">Peak: {formatSpeed(speed.peak_upload_bps, unitMode)}</span>
+        </div>
+
+        <div className="rd-kpi-card" style={{ gap: 6 }}>
+          <span className="rd-kpi-label">Current session</span>
+          <span className="rd-kpi-value compact mono">
+            {formatBytes(totals.session?.total || 0, unitMode)}
+          </span>
+          <span className="rd-kpi-foot">Active {formatDuration(live?.uptime_seconds)}</span>
+        </div>
+
+        <button type="button" className="rd-kpi-card" style={{ gap: 6 }} onClick={() => onNavigate("network")}>
+          <span className="rd-kpi-label">Active connection</span>
+          <span className="rd-kpi-value compact" style={{ fontSize: 18 }}>
+            {adapter?.name || "None"}
+          </span>
+          <span className="rd-kpi-foot">
+            {live?.latency_ms != null ? `${live.latency_ms} ms` : "Offline"} ·{" "}
+            {live?.app_monitor?.mode === "etw_measured" ? "ETW Measured" : "Connections Only"}
+          </span>
+        </button>
+      </section>
+
+      {/* Bottom split: Usage analytics chart + Streak & Worth knowing */}
       <section className="rd-split-today">
         <div className="card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
           <div className="card-head" style={{ marginBottom: 18 }}>
             <div>
-              <h2 className="card-title">Your day so far</h2>
-              <p className="card-sub">Data used each hour, in MB</p>
+              <h2 className="card-title">
+                {period === "hourly" ? "Your day so far" : `Usage analytics (${period})`}
+              </h2>
+              <p className="card-sub">
+                {period === "hourly"
+                  ? "Data used each hour, in MB"
+                  : `Total for period: ${formatBytes(periodTotal, unitMode)}`}
+              </p>
+            </div>
+            <div className="segmented" role="group" aria-label="Analytics timeframe">
+              {["hourly", "daily", "weekly", "monthly"].map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  className={`seg-btn ${period === p ? "active" : ""}`}
+                  onClick={() => setPeriod(p)}
+                >
+                  {p.charAt(0).toUpperCase() + p.slice(1)}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div style={{ width: "100%", height: 248 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartRows} margin={{ top: 6, right: 6, left: 6, bottom: 0 }} barCategoryGap="16%">
-                <XAxis
-                  dataKey="hour"
-                  axisLine={false}
-                  tickLine={false}
-                  tick={{ fill: "#8b97b3", fontSize: 13 }}
-                  dy={8}
-                />
-                <YAxis hide />
-                <Tooltip content={<HourlyTooltip />} cursor={{ fill: "rgba(255,255,255,0.035)", radius: 8 }} />
-                <Bar
-                  dataKey="mb"
-                  fill="#608efb"
-                  radius={[7, 7, 5, 5]}
-                  maxBarSize={72}
-                  isAnimationActive={false}
-                />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {period === "hourly" ? (
+            <div style={{ width: "100%", height: 248 }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={chartRows} margin={{ top: 6, right: 6, left: 6, bottom: 0 }} barCategoryGap="16%">
+                  <XAxis
+                    dataKey="hour"
+                    axisLine={false}
+                    tickLine={false}
+                    tick={{ fill: "#8b97b3", fontSize: 13 }}
+                    dy={8}
+                  />
+                  <YAxis hide />
+                  <Tooltip content={<HourlyTooltip />} cursor={{ fill: "rgba(255,255,255,0.035)", radius: 8 }} />
+                  <Bar
+                    dataKey="mb"
+                    fill="#608efb"
+                    radius={[7, 7, 5, 5]}
+                    maxBarSize={72}
+                    isAnimationActive={false}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <UsageBarChart data={periodSeries} unitMode={unitMode} height={248} />
+          )}
         </div>
 
         <div className="card rd-streak-card">
@@ -356,6 +441,29 @@ export default function Overview({ live, settings, onNavigate, showScreenTime = 
             </p>
           </div>
         </div>
+      </section>
+
+      {/* Restored from v1.0.17: live 60-second throughput sparkline */}
+      <section className="card">
+        <div className="card-head">
+          <div>
+            <h2 className="card-title">Live throughput</h2>
+            <p className="card-sub">Real-time 60-second download and upload speeds</p>
+          </div>
+          <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 12.5 }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <span className="dot dl" />
+              <span className="text-muted">Download</span>
+              <span className="mono">{formatSpeed(speed.download_bps, unitMode)}</span>
+            </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <span className="dot ul" />
+              <span className="text-muted">Upload</span>
+              <span className="mono">{formatSpeed(speed.upload_bps, unitMode)}</span>
+            </span>
+          </div>
+        </div>
+        <LiveSpeedChart data={live?.sparkline || []} unitMode={unitMode} />
       </section>
     </>
   );

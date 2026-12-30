@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Check, Download, ExternalLink, FolderOpen, Minimize2, Trash2 } from "lucide-react";
+import { Check, Download, ExternalLink, FolderOpen, Minimize2, Search, Trash2, X } from "lucide-react";
 import { api } from "../services/api.js";
 import { formatBytes } from "../utils/format.js";
 import UpdateCard from "../components/UpdateCard.jsx";
@@ -7,18 +7,35 @@ import WidgetSettingsCard from "../components/WidgetSettingsCard.jsx";
 
 const WEEKLY_RECAP_KEY = "nettrack_weekly_recap_v1";
 
-const SETTINGS_ITEMS = [
-  { id: "general", label: "General" },
-  { id: "widget", label: "Floating widget" },
-  { id: "notifications", label: "Notifications" },
-  { id: "limits", label: "Data limits" },
-  { id: "adapters", label: "Adapters" },
-  { id: "apps", label: "App tracking" },
-  { id: "screentime", label: "Screen time" },
-  { id: "updates", label: "Updates" },
-  { id: "privacy", label: "Data and privacy" },
-  { id: "about", label: "About" },
+const SETTINGS_GROUPS = [
+  {
+    label: "Preferences",
+    items: [
+      { id: "general", label: "General", keywords: "general units decimal binary gb gib billing cycle reset day polling interval startup launch windows tray data folder" },
+      { id: "widget", label: "Floating widget", keywords: "widget floating taskbar dock tray speed pill mode appearance theme apple glass clear midnight frosted light minimal dark custom transparency opacity blur radius border shadow size preset resize position lock always on top auto hide refresh interval" },
+      { id: "notifications", label: "Notifications", keywords: "notifications toast alerts warning threshold 50 75 90 100 recent alert log clear" },
+    ],
+  },
+  {
+    label: "Monitoring",
+    items: [
+      { id: "limits", label: "Data limits", keywords: "data limits cap daily monthly quota billing cycle allowance threshold milestones" },
+      { id: "adapters", label: "Adapters", keywords: "adapters network wifi ethernet speed test cloudflare excluded interfaces" },
+      { id: "apps", label: "App tracking", keywords: "applications per-app etw windows kernel network admin elevation tracking" },
+      { id: "screentime", label: "Screen time", keywords: "screen time laptop active idle goal daily timeout foreground app hours reset export weekly recap" },
+    ],
+  },
+  {
+    label: "System",
+    items: [
+      { id: "updates", label: "Updates", keywords: "updates software hot update minor major rollback history check version" },
+      { id: "privacy", label: "Data and privacy", keywords: "data privacy local sqlite database log export csv reset session history delete" },
+      { id: "about", label: "About", keywords: "about version license mit github limitations nettrack" },
+    ],
+  },
 ];
+
+const SETTINGS_ITEMS = SETTINGS_GROUPS.flatMap((g) => g.items);
 
 const BACKEND_FIELDS_BY_TAB = {
   general: ["unit_mode", "billing_cycle_day", "poll_interval_ms"],
@@ -89,6 +106,7 @@ export default function Settings({
 }) {
   const desktopBridge = typeof window !== "undefined" ? window.nettrackDesktop : null;
   const [activeSection, setActiveSection] = useState(initialSection || "screentime");
+  const [query, setQuery] = useState("");
   const [form, setForm] = useState(settings || {});
   const [alerts, setAlerts] = useState([]);
   const [health, setHealth] = useState(null);
@@ -274,11 +292,33 @@ export default function Settings({
   };
 
   const unitMode = form.unit_mode || "decimal";
-  const appVersion = health?.version || "1.0.18-beta.2";
+  const appVersion = health?.version || "1.0.18-beta.3";
   const excludedAdapters = settings?.excluded_adapters || [];
   const currentGoalValue = Number(form.screen_time_daily_goal_hours ?? 0);
   const goalOptions = [0, 2, 4, 6, 8, 10, 12];
   const hasCustomGoal = !goalOptions.includes(currentGoalValue);
+
+  const filteredGroups = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return SETTINGS_GROUPS;
+    return SETTINGS_GROUPS.map((group) => ({
+      ...group,
+      items: group.items.filter(
+        (item) =>
+          item.label.toLowerCase().includes(q) ||
+          group.label.toLowerCase().includes(q) ||
+          item.keywords.includes(q)
+      ),
+    })).filter((group) => group.items.length > 0);
+  }, [query]);
+
+  useEffect(() => {
+    if (!query.trim()) return;
+    const flat = filteredGroups.flatMap((g) => g.items);
+    if (flat.length > 0 && !flat.some((item) => item.id === activeSection)) {
+      selectSection(flat[0].id);
+    }
+  }, [query, filteredGroups, activeSection]);
 
   return (
     <>
@@ -297,30 +337,70 @@ export default function Settings({
       {error && <div className="notice-banner danger">{error}</div>}
 
       <div className="rd-settings-shell">
-        {/* Clean flat sidebar matching 06_settings.png */}
         <aside className="rd-settings-sidebar" aria-label="Settings sections">
-          {SETTINGS_ITEMS.map(({ id, label }) => {
-            const active = activeSection === id;
-            const dirty = isTabDirty(id);
-            return (
+          <div className="settings-search-wrap" style={{ marginBottom: 10 }}>
+            <Search size={14} className="settings-search-icon" />
+            <input
+              type="text"
+              className="settings-search-input"
+              placeholder="Search settings"
+              aria-label="Search settings"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {query && (
               <button
-                key={id}
                 type="button"
-                className={`rd-settings-item ${active ? "active" : ""}`}
-                aria-current={active ? "page" : undefined}
-                onClick={() => selectSection(id)}
+                className="settings-search-clear"
+                aria-label="Clear search"
+                onClick={() => setQuery("")}
               >
-                <span>{label}</span>
-                {dirty && (
-                  <span
-                    className="settings-nav-dot"
-                    title="Unsaved changes in this section"
-                    aria-label="Unsaved changes"
-                  />
-                )}
+                <X size={13} />
               </button>
-            );
-          })}
+            )}
+          </div>
+
+          {filteredGroups.length === 0 ? (
+            <div className="settings-sidebar-empty">No matches for &ldquo;{query}&rdquo;</div>
+          ) : (
+            filteredGroups.map((group) => (
+              <div key={group.label} style={{ marginBottom: 10 }}>
+                <div className="settings-group-label" style={{ paddingLeft: 12, marginBottom: 4 }}>
+                  {group.label}
+                </div>
+                {group.items.map(({ id, label }) => {
+                  const active = activeSection === id;
+                  const dirty = isTabDirty(id);
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`rd-settings-item ${active ? "active" : ""}`}
+                      aria-current={active ? "page" : undefined}
+                      onClick={() => selectSection(id)}
+                    >
+                      <span>{label}</span>
+                      {dirty && (
+                        <span
+                          className="settings-nav-dot"
+                          title="Unsaved changes in this section"
+                          aria-label="Unsaved changes"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))
+          )}
+
+          <div className="settings-sidebar-footer" style={{ marginTop: 8 }}>
+            <img src="/favicon-64x64.png?v=2" alt="NetTrack" className="settings-footer-icon" />
+            <div className="settings-footer-meta">
+              <div className="settings-footer-name">NetTrack</div>
+              <div className="settings-footer-sub">v{appVersion} · Local-only</div>
+            </div>
+          </div>
         </aside>
 
         {/* Right Active Settings Card */}
@@ -431,16 +511,37 @@ export default function Settings({
                 </div>
               </div>
 
-              {alerts.length > 0 && (
-                <div style={{ marginTop: 16 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-                    <span className="card-sub">Recent alerts ({alerts.length})</span>
-                    <button type="button" className="btn" onClick={() => handleReset("alerts")}>
-                      <Trash2 size={14} /> Clear log
-                    </button>
+              <div className="settings-milestone-grid" style={{ marginTop: 12 }}>
+                {[
+                  { pct: "50%", label: "Halfway notice" },
+                  { pct: "75%", label: "Heads-up alert" },
+                  { pct: "90%", label: "High usage" },
+                  { pct: "100%", label: "Limit reached" },
+                ].map((m) => (
+                  <div key={m.pct} className="settings-milestone-tile">
+                    <div className="settings-milestone-pct mono">{m.pct}</div>
+                    <div className="settings-milestone-label">{m.label}</div>
                   </div>
+                ))}
+              </div>
+
+              <div style={{ marginTop: 16 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                  <span className="card-sub">Recent alerts ({alerts.length})</span>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={alerts.length === 0}
+                    onClick={() => handleReset("alerts")}
+                  >
+                    <Trash2 size={14} /> Clear log
+                  </button>
+                </div>
+                {alerts.length === 0 ? (
+                  <div className="empty-state">No threshold alerts triggered yet.</div>
+                ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    {alerts.slice(0, 6).map((a) => (
+                    {alerts.slice(0, 10).map((a) => (
                       <div key={a.id} className="card-subtle" style={{ fontSize: 13 }}>
                         <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                           <span style={{ fontWeight: 600 }}>
@@ -452,8 +553,8 @@ export default function Settings({
                       </div>
                     ))}
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </section>
           )}
 
@@ -571,6 +672,12 @@ export default function Settings({
                 onChange={(v) => update("etw_enabled", v)}
               />
 
+              {settings && Boolean(form.etw_enabled) !== Boolean(settings.etw_enabled) && (
+                <div className="notice-banner warn" style={{ fontSize: 12.5, marginTop: 8 }}>
+                  Restart NetTrack after saving to apply the ETW monitoring change.
+                </div>
+              )}
+
               {appMonitor && (
                 <>
                   <div className="rd-settings-row">
@@ -583,6 +690,9 @@ export default function Settings({
                       {appMonitor.is_admin ? "Yes (Admin)" : "No (Standard user)"}
                     </span>
                   </div>
+                  {appMonitor.message && (
+                    <p className="rd-note-inline" style={{ marginTop: 8 }}>{appMonitor.message}</p>
+                  )}
                 </>
               )}
             </section>
@@ -618,26 +728,45 @@ export default function Settings({
               </div>
 
               <div className="rd-settings-row">
-                <span className="rd-settings-row-label">Daily goal</span>
-                <select
-                  className="rd-inline-select"
-                  value={currentGoalValue}
-                  onChange={(e) => update("screen_time_daily_goal_hours", Number(e.target.value))}
-                  aria-label="Daily goal"
-                >
-                  <option value={0}>No goal</option>
-                  {goalOptions.filter((h) => h > 0).map((h) => (
-                    <option key={h} value={h}>{h} hours</option>
-                  ))}
-                  {hasCustomGoal && (
-                    <option value={currentGoalValue}>{currentGoalValue} hours</option>
-                  )}
-                </select>
+                <div>
+                  <div className="rd-settings-row-title">Daily goal</div>
+                  <div className="rd-settings-row-desc">Choose a preset or enter custom hours (0–24).</div>
+                </div>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <select
+                    className="rd-inline-select"
+                    value={currentGoalValue}
+                    onChange={(e) => update("screen_time_daily_goal_hours", Number(e.target.value))}
+                    aria-label="Daily goal preset"
+                  >
+                    <option value={0}>No goal</option>
+                    {goalOptions.filter((h) => h > 0).map((h) => (
+                      <option key={h} value={h}>{h} hours</option>
+                    ))}
+                    {hasCustomGoal && (
+                      <option value={currentGoalValue}>{currentGoalValue} hours</option>
+                    )}
+                  </select>
+                  <div className="rd-inline-input-wrap">
+                    <input
+                      type="number"
+                      min="0"
+                      max="24"
+                      step="0.5"
+                      className="rd-inline-number"
+                      style={{ width: 72 }}
+                      value={form.screen_time_daily_goal_hours ?? 0}
+                      onChange={(e) => update("screen_time_daily_goal_hours", e.target.value)}
+                      aria-label="Custom daily goal hours"
+                    />
+                    <span className="text-muted">h</span>
+                  </div>
+                </div>
               </div>
 
               <ToggleRow
                 title="Weekly recap"
-                desc="New: a short summary every Monday."
+                desc="Stores your local preference for upcoming Monday summaries (delivery not yet implemented)."
                 checked={weeklyRecap}
                 onChange={handleWeeklyRecapToggle}
               />
@@ -723,6 +852,12 @@ export default function Settings({
                 <span className="rd-settings-row-label">App monitor mode</span>
                 <span className="rd-kv-val">{health?.app_monitor_mode || "—"}</span>
               </div>
+
+              <p className="rd-note-inline" style={{ marginTop: 12, lineHeight: 1.55 }}>
+                <strong>Monitoring notes:</strong> Per-application byte counts require Windows ETW with Administrator
+                permissions (otherwise NetTrack honestly shows active socket connections without fabricating byte totals).
+                Optional speed tests and update checks are the only outbound connections besides lightweight online connectivity probes.
+              </p>
 
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap", paddingTop: 16 }}>
                 <a className="btn" href="https://github.com/harshityadaveng/nettrack" target="_blank" rel="noreferrer">

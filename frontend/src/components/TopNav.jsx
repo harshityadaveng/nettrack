@@ -68,7 +68,7 @@ export default function TopNav({
               type="button"
               className="badge blue"
               style={{ cursor: "pointer" }}
-              onClick={() => onSelectTab("settings")}
+              onClick={() => onSelectTab("settings", { section: "updates" })}
               title="A new version of NetTrack is ready to install"
             >
               Update v{updateInfo.latest_version}

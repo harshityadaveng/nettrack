@@ -1,5 +1,8 @@
-import React, { useMemo } from "react";
+import React, { useCallback, useMemo, useState } from "react";
+import { Download } from "lucide-react";
+import UsageBarChart from "../charts/UsageBarChart.jsx";
 import { api } from "../services/api.js";
+import { usePolling } from "../hooks/usePolling.js";
 import { formatBytes } from "../utils/format.js";
 
 function formatCycleRange(cycle) {
@@ -29,6 +32,28 @@ function formatCleanLimit(bytes, unitMode = "decimal") {
 
 export default function DataUsage({ live, settings, onNavigate }) {
   const unitMode = settings?.unit_mode || "decimal";
+  const [period, setPeriod] = useState("daily");
+  const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [stacked, setStacked] = useState(true);
+  const [history, setHistory] = useState({ series: [], summary: { rx: 0, tx: 0, total: 0 } });
+  const [error, setError] = useState("");
+
+  const loadHistory = useCallback(async () => {
+    try {
+      setError("");
+      let res;
+      if (period === "hourly") res = await api.hourlyUsage(selectedDate);
+      else if (period === "daily") res = await api.dailyUsage(30);
+      else if (period === "weekly") res = await api.weeklyUsage(12);
+      else res = await api.monthlyUsage(12);
+      setHistory(res || { series: [], summary: { rx: 0, tx: 0, total: 0 } });
+    } catch (err) {
+      setError(err.message);
+    }
+  }, [period, selectedDate]);
+
+  usePolling(loadHistory, 15_000, true);
+
   const totals = live?.totals || {
     today: { rx: 0, tx: 0, total: 0 },
     week: { rx: 0, tx: 0, total: 0 },
@@ -52,7 +77,6 @@ export default function DataUsage({ live, settings, onNavigate }) {
   const upBytes = Number(totals.monthly?.tx || 0);
   const maxBar = Math.max(1, downBytes, upBytes);
 
-  // Alert milestone status matching 03_data.png
   const alertThreshold = useMemo(() => {
     const unacked = live?.unacked_alerts || [];
     const monthlyAlert = unacked.find((a) => a.period_type === "monthly");
@@ -68,6 +92,9 @@ export default function DataUsage({ live, settings, onNavigate }) {
     return `Now ${monthlyPct}%`;
   }, [monthlyLimit, monthlyPct, alertThreshold]);
 
+  const historySummary = history.summary || { rx: 0, tx: 0, total: 0 };
+  const rows = useMemo(() => [...(history.series || [])].reverse(), [history.series]);
+
   return (
     <>
       <header className="rd-header">
@@ -79,7 +106,9 @@ export default function DataUsage({ live, settings, onNavigate }) {
         <p className="rd-subtitle">{formatCycleRange(limits.cycle)}</p>
       </header>
 
-      {/* 4 KPI cards */}
+      {error && <div className="notice-banner danger">{error}</div>}
+
+      {/* Beta.2: 4 KPI cards */}
       <section className="rd-grid-4" aria-label="Data usage summary">
         <div className="rd-kpi-card">
           <span className="rd-kpi-label">Today</span>
@@ -106,7 +135,7 @@ export default function DataUsage({ live, settings, onNavigate }) {
         </div>
       </section>
 
-      {/* Bottom 2-column grid */}
+      {/* Beta.2: Thick DL/UL bars + Your limits */}
       <section className="rd-split-data">
         <div className="card" style={{ display: "flex", flexDirection: "column", gap: 26 }}>
           <h2 className="card-title">Download and upload this cycle</h2>
@@ -168,10 +197,102 @@ export default function DataUsage({ live, settings, onNavigate }) {
             >
               Change limits
             </button>
-            <a className="btn btn-full" href={api.exportCsvUrl("usage", 30)} download>
-              Export CSV
-            </a>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <a className="btn btn-full" href={api.exportCsvUrl("usage", 30)} download>
+                <Download size={14} /> 30d CSV
+              </a>
+              <a className="btn btn-full" href={api.exportCsvUrl("usage", 365)} download>
+                <Download size={14} /> Year CSV
+              </a>
+            </div>
           </div>
+        </div>
+      </section>
+
+      {/* Restored from v1.0.17: historical comparison chart */}
+      <section className="card">
+        <div className="card-head">
+          <div>
+            <h2 className="card-title">Download vs upload history</h2>
+            <p className="card-sub">
+              Total for {period}: {formatBytes(historySummary.total, unitMode)} (↓ {formatBytes(historySummary.rx, unitMode)} · ↑ {formatBytes(historySummary.tx, unitMode)})
+            </p>
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            {period === "hourly" && (
+              <input
+                type="date"
+                className="input"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                aria-label="Select date for hourly breakdown"
+              />
+            )}
+            <div className="segmented">
+              <button type="button" className={`seg-btn ${stacked ? "active" : ""}`} onClick={() => setStacked(true)}>
+                Stacked
+              </button>
+              <button type="button" className={`seg-btn ${!stacked ? "active" : ""}`} onClick={() => setStacked(false)}>
+                Side-by-side
+              </button>
+            </div>
+            <div className="segmented">
+              {["hourly", "daily", "weekly", "monthly"].map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  className={`seg-btn ${period === p ? "active" : ""}`}
+                  onClick={() => setPeriod(p)}
+                >
+                  {p.charAt(0).toUpperCase() + p.slice(1)}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <UsageBarChart data={history.series || []} unitMode={unitMode} height={280} stacked={stacked} />
+      </section>
+
+      {/* Restored from v1.0.17: detailed breakdown table */}
+      <section className="rd-table-card">
+        <div className="card-head" style={{ padding: "20px 24px 0", marginBottom: 12 }}>
+          <div>
+            <h2 className="card-title">Detailed breakdown</h2>
+            <p className="card-sub">Exact recorded bytes aggregated from physical adapters only</p>
+          </div>
+        </div>
+        <div className="table-wrap">
+          <table className="rd-table">
+            <thead>
+              <tr>
+                <th>Period</th>
+                <th className="num">Download</th>
+                <th className="num">Upload</th>
+                <th className="num">Total</th>
+                <th className="num">Share</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="empty-state">No recorded data for this period yet.</td>
+                </tr>
+              ) : (
+                rows.map((r) => (
+                  <tr key={r.key}>
+                    <td className="mono">{r.key}</td>
+                    <td className="num muted">{formatBytes(r.rx, unitMode)}</td>
+                    <td className="num muted">{formatBytes(r.tx, unitMode)}</td>
+                    <td className="num" style={{ fontWeight: 600 }}>{formatBytes(r.total, unitMode)}</td>
+                    <td className="num muted">
+                      {historySummary.total > 0 ? `${((r.total / historySummary.total) * 100).toFixed(1)}%` : "0.0%"}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </section>
     </>

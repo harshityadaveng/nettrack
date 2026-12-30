@@ -5,9 +5,9 @@ function readAppVersion() {
   try {
     const pkgPath = path.join(__dirname, "package.json");
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-    return typeof pkg.version === "string" && pkg.version.trim() ? pkg.version.trim() : "1.0.18-beta.2";
+    return typeof pkg.version === "string" && pkg.version.trim() ? pkg.version.trim() : "1.0.18-beta.3";
   } catch {
-    return "1.0.18-beta.2";
+    return "1.0.18-beta.3";
   }
 }
 
