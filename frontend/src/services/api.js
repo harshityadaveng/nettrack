@@ -57,6 +57,15 @@ export const api = {
       body: JSON.stringify({ alert_id: alertId }),
     }),
   runSpeedTest: () => request("/api/speedtest", { method: "POST" }),
+  speedTestServers: (probe = true) => request(`/api/speedtest/servers?probe=${probe ? "true" : "false"}`),
+  speedTestStatus: () => request("/api/speedtest/status"),
+  speedTestCancel: () => request("/api/speedtest/cancel", { method: "POST" }),
+  speedTestHistory: (limit = 30) => request(`/api/speedtest/history?limit=${limit}`),
+  clearSpeedTestHistory: () =>
+    request("/api/reset", {
+      method: "POST",
+      body: JSON.stringify({ scope: "speedtest_history" }),
+    }),
   reset: (scope) =>
     request("/api/reset", {
       method: "POST",

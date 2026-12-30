@@ -266,8 +266,6 @@ export default function App() {
             live={live}
             settings={settings}
             onSettingsUpdated={setSettings}
-            onRefreshLive={pollLive}
-            onNavigate={navigateTo}
           />
         )}
         {activeTab === "settings" && (

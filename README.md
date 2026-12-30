@@ -22,7 +22,7 @@ Windows provides basic 30-day totals in Settings, but it lacks live speed monito
   - Reconciles `unattributed_bytes = interface_total - sum(measured_app_bytes)` so totals remain transparent.
   - Includes search, sorting, top-application share chart, and time-range filters (`Today`, `7 Days`, `30 Days`).
 - **CSV export:** Downloads historical usage logs (`timestamp_hour`, `adapter_name`, `adapter_type`, `download_bytes`, `upload_bytes`, `total_bytes`) and per-application logs with attribution status for configurable day ranges.
-- **Optional internet speed test:** Manual, opt-in download/upload/ping/jitter test using `speed.cloudflare.com` with a streaming SSE speedometer gauge. Runs only when explicitly started and can be disabled in Settings.
+- **Optional internet speed test:** Manual, accuracy-first download/upload/idle-ping/loaded-ping/jitter test using approved HTTPS endpoints (`speed.cloudflare.com` primary full-duplex, `proof.ovh.net` download-only fallback) with warm-up exclusion, HTTP 2xx upload acknowledgement accounting, statistical confidence rating, 12-stage SSE progress, immediate cancellation, network-change detection, local SQLite history (`speed_test_history`), and dedicated `Settings → Speed test` controls. Packet loss is honestly reported as `"Not available"` on HTTPS-only probes.
 - **System tray & background monitoring:** Runs silently in the Windows system tray with live hover tooltip (download/upload speed, today, billing cycle), Pause/Resume monitoring, Floating Speed Widget toggle, Start with Windows toggle, Open Data Folder, Check for Updates, and Quit. Closing the dashboard window minimizes to tray while monitoring continues.
 - **Minimal floating speed widget:** Separate transparent, frameless Electron window displaying only live download and upload speeds separated by a vertical divider.
   - Taskbar-aware default bottom-left positioning and `screen-saver` always-on-top Z-order handling (re-asserted on show, focus, blur, and display changes) to avoid hiding behind the Windows taskbar.
@@ -144,7 +144,8 @@ nettrack/
 │       ├── announcement_svc.py      # Sanitized announcement fetcher with built-in fallback
 │       ├── collector.py             # Periodic background sampling and live snapshot builder
 │       ├── exporter.py              # CSV generators for usage and app logs
-│       ├── speedtest_svc.py         # Optional manual Cloudflare speed test (JSON & SSE)
+│       ├── speedtest_servers.py     # Approved speed test server registry & health discovery
+│       ├── speedtest_svc.py         # Accuracy-first download/upload/latency engine (JSON & SSE)
 │       └── updater.py               # GitHub Releases downloader, SHA-256 check, silent install
 ├── electron/
 │   ├── main.js                      # Electron lifecycle, backend spawn, tray, powerMonitor, IPC
@@ -333,18 +334,19 @@ cd ..
 | `GET /api/apps/usage?range=today\|7d\|30d` | ETW-measured per-app usage plus unattributed reconciliation |
 | `GET /api/settings` / `POST /api/settings` | Read or update monitoring, limit, unit, and feature settings |
 | `GET /api/alerts` / `POST /api/alerts/ack` | Alert history and acknowledgment |
-| `POST /api/speedtest` / `GET /api/speedtest/stream` | Optional manual Cloudflare speed test (JSON or SSE stream) |
+| `GET /api/speedtest/servers` / `status` / `history` | Approved speed test server list/discovery, live test status, and local SQLite history |
+| `POST /api/speedtest` / `GET /api/speedtest/stream` / `POST /api/speedtest/cancel` | Accuracy-first speed test execution (JSON or 12-stage SSE stream) and immediate socket cancellation |
 | `GET /api/export/csv?scope=usage\|apps&days=30` | Export CSV report |
 | `GET /api/update/status` / `check`, `POST /api/update/download` / `install` | In-app GitHub Releases updater |
 | `GET /api/announcement` | Optional seasonal announcement banner |
-| `POST /api/pause` / `POST /api/reset` | Pause/resume monitoring or reset `session`, `alerts`, or `history` |
+| `POST /api/pause` / `POST /api/reset` | Pause/resume monitoring or reset `session`, `alerts`, `screen_time`, `speedtest_history`, or `history` |
 
 ## Privacy and Security
 
 ### Data Collected & Stored Locally
 
 - Stored in `%LOCALAPPDATA%\NetTrack\` (Windows packaged app) or `backend/data\` (development):
-  - `nettrack.db`: hourly adapter byte counts, adapter names/types, daily ETW-measured app names/process names/PIDs/byte counts, threshold alerts, and settings.
+  - `nettrack.db`: hourly adapter byte counts, adapter names/types, daily ETW-measured app names/process names/PIDs/byte counts, threshold alerts, completed speed test history (`speed_test_history`, capped at 200 records), and settings.
   - `nettrack.log`: backend runtime logs.
   - `widget-config.json`: floating widget state, position, display ID, size, opacity, lock, and always-on-top preference.
   - `updates/`: installer downloads when manually triggered via the updater.
@@ -359,7 +361,8 @@ NetTrack makes only these outbound connections:
 | `1.1.1.1:443` / `8.8.8.8:53` | Every 10 seconds | TCP socket connectivity and latency check (`backend/monitor.py`) |
 | `api.github.com` / `github.com` | Every 15 minutes (or manual check) | Checks `harshityadaveng/nettrack` latest release; downloads `NetTrack-Setup.exe` only when requested (`backend/services/updater.py`) |
 | `raw.githubusercontent.com` | Every 2 minutes (120s cache) | Fetches sanitized `announcement.json` greeting banner with built-in offline fallback (`backend/services/announcement_svc.py`) |
-| `speed.cloudflare.com` | Manual only | Runs only when the user clicks Start on the speed test (can be disabled in Settings; `backend/services/speedtest_svc.py`) |
+| `speed.cloudflare.com` | Manual only | Primary full-duplex speed test endpoint (DL/UL/RTT; upload sends generated random bytes only, never personal files). Can be disabled in `Settings → Speed test` (`backend/services/speedtest_svc.py`) |
+| `proof.ovh.net` | Manual only (fallback) | Download-only fallback HTTPS speed test endpoint (`POST` returns HTTP 405; upload reported as unavailable) |
 
 ### Security Configuration
 

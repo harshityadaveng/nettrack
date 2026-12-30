@@ -20,7 +20,8 @@ const SETTINGS_GROUPS = [
     label: "Monitoring",
     items: [
       { id: "limits", label: "Data limits", keywords: "data limits cap daily monthly quota billing cycle allowance threshold milestones" },
-      { id: "adapters", label: "Adapters", keywords: "adapters network wifi ethernet speed test cloudflare excluded interfaces" },
+      { id: "adapters", label: "Adapters", keywords: "adapters network wifi ethernet excluded interfaces" },
+      { id: "speedtest", label: "Speed test", keywords: "speed test internet cloudflare ovh server duration repeats diagnostics history ping jitter" },
       { id: "apps", label: "App tracking", keywords: "applications per-app etw windows kernel network admin elevation tracking" },
       { id: "screentime", label: "Screen time", keywords: "screen time laptop active idle goal daily timeout foreground app hours reset export weekly recap" },
     ],
@@ -41,7 +42,16 @@ const BACKEND_FIELDS_BY_TAB = {
   general: ["unit_mode", "billing_cycle_day", "poll_interval_ms"],
   notifications: ["notifications_enabled", "warning_pct"],
   limits: ["daily_limit_gb", "monthly_limit_gb", "billing_cycle_day"],
-  adapters: ["include_wifi", "include_ethernet", "speedtest_enabled"],
+  adapters: ["include_wifi", "include_ethernet"],
+  speedtest: [
+    "speedtest_enabled",
+    "speedtest_auto_server",
+    "speedtest_server_id",
+    "speedtest_duration_mode",
+    "speedtest_repeats",
+    "speedtest_save_history",
+    "speedtest_show_diagnostics",
+  ],
   apps: ["etw_enabled"],
   screentime: ["screen_time_enabled", "screen_time_idle_seconds", "screen_time_daily_goal_hours"],
 };
@@ -79,6 +89,7 @@ function normalizeFormValue(key, val) {
       "poll_interval_ms",
       "screen_time_idle_seconds",
       "screen_time_daily_goal_hours",
+      "speedtest_repeats",
     ].includes(key)
   ) {
     return Number(val) || 0;
@@ -90,6 +101,9 @@ function normalizeFormValue(key, val) {
       "include_ethernet",
       "etw_enabled",
       "speedtest_enabled",
+      "speedtest_auto_server",
+      "speedtest_save_history",
+      "speedtest_show_diagnostics",
       "screen_time_enabled",
     ].includes(key)
   ) {
@@ -112,6 +126,7 @@ export default function Settings({
   const [health, setHealth] = useState(null);
   const [adapterInfo, setAdapterInfo] = useState(null);
   const [appMonitor, setAppMonitor] = useState(null);
+  const [speedtestServers, setSpeedtestServers] = useState([]);
   const [launchAtLogin, setLaunchAtLogin] = useState(false);
   const [weeklyRecap, setWeeklyRecap] = useState(() => {
     try {
@@ -153,6 +168,7 @@ export default function Settings({
     api.health().then((res) => setHealth(res)).catch(() => {});
     api.adapters().then((res) => setAdapterInfo(res)).catch(() => {});
     api.activeApps().then((res) => setAppMonitor(res?.monitor || null)).catch(() => {});
+    api.speedTestServers(false).then((res) => setSpeedtestServers(res?.servers || [])).catch(() => {});
 
     if (desktopBridge?.getLaunchWithWindows) {
       desktopBridge
@@ -184,6 +200,12 @@ export default function Settings({
       "poll_interval_ms",
       "etw_enabled",
       "speedtest_enabled",
+      "speedtest_auto_server",
+      "speedtest_server_id",
+      "speedtest_duration_mode",
+      "speedtest_repeats",
+      "speedtest_save_history",
+      "speedtest_show_diagnostics",
       "screen_time_enabled",
       "screen_time_idle_seconds",
       "screen_time_daily_goal_hours",
@@ -208,6 +230,9 @@ export default function Settings({
     setError("");
     setSavedMsg("");
     try {
+      const durationMode = ["standard", "accurate", "extended"].includes(form.speedtest_duration_mode)
+        ? form.speedtest_duration_mode
+        : "accurate";
       const res = await api.saveSettings({
         daily_limit_gb: Math.max(0, Number(form.daily_limit_gb) || 0),
         monthly_limit_gb: Math.max(0, Number(form.monthly_limit_gb) || 0),
@@ -220,6 +245,12 @@ export default function Settings({
         poll_interval_ms: Math.max(500, Math.min(10000, Number(form.poll_interval_ms) || 1000)),
         etw_enabled: Boolean(form.etw_enabled),
         speedtest_enabled: Boolean(form.speedtest_enabled),
+        speedtest_auto_server: Boolean(form.speedtest_auto_server ?? true),
+        speedtest_server_id: form.speedtest_server_id || "cloudflare-edge",
+        speedtest_duration_mode: durationMode,
+        speedtest_repeats: Math.max(1, Math.min(3, Number(form.speedtest_repeats) || 1)),
+        speedtest_save_history: Boolean(form.speedtest_save_history ?? true),
+        speedtest_show_diagnostics: Boolean(form.speedtest_show_diagnostics),
         screen_time_enabled: Boolean(form.screen_time_enabled ?? true),
         screen_time_idle_seconds: Math.max(30, Math.min(3600, Number(form.screen_time_idle_seconds) || 180)),
         screen_time_daily_goal_hours: Math.max(0, Math.min(24, Number(form.screen_time_daily_goal_hours) || 0)),
@@ -279,7 +310,8 @@ export default function Settings({
       session: "reset current session counters and peak speeds",
       alerts: "clear alert history",
       screen_time: "permanently delete ALL stored screen time history from SQLite",
-      history: "permanently delete ALL stored usage and screen time history from SQLite",
+      speedtest_history: "permanently delete ALL saved speed test history from SQLite",
+      history: "permanently delete ALL stored usage, screen time, and speed test history from SQLite",
     };
     if (!window.confirm(`Are you sure you want to ${labels[scope]}?`)) return;
     try {
@@ -631,12 +663,6 @@ export default function Settings({
                 checked={Boolean(form.include_ethernet)}
                 onChange={(v) => update("include_ethernet", v)}
               />
-              <ToggleRow
-                title="Allow optional speed test"
-                desc="External Cloudflare probe (~14 MB) runs only when manually triggered"
-                checked={Boolean(form.speedtest_enabled)}
-                onChange={(v) => update("speedtest_enabled", v)}
-              />
 
               {excludedAdapters.length > 0 && (
                 <div style={{ marginTop: 12 }}>
@@ -658,6 +684,130 @@ export default function Settings({
                   {adapterInfo.adapters.filter((a) => a.is_virtual).length} virtual/loopback interfaces.
                 </p>
               )}
+            </section>
+          )}
+
+          {activeSection === "speedtest" && (
+            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <h2 className="card-title" style={{ marginBottom: 8 }}>Speed test</h2>
+
+              <ToggleRow
+                title="Enable Internet Speed Test"
+                desc="Runs real HTTPS transfers against approved endpoints only when you click Start Speed Test."
+                checked={Boolean(form.speedtest_enabled)}
+                onChange={(v) => update("speedtest_enabled", v)}
+              />
+
+              <ToggleRow
+                title="Automatic server selection"
+                desc="Probes approved test servers and picks the healthiest responsive endpoint automatically."
+                checked={Boolean(form.speedtest_auto_server ?? true)}
+                disabled={!form.speedtest_enabled}
+                onChange={(v) => update("speedtest_auto_server", v)}
+              />
+
+              {!(form.speedtest_auto_server ?? true) && (
+                <div className="rd-settings-row">
+                  <div>
+                    <div className="rd-settings-row-title">Manual test server</div>
+                    <div className="rd-settings-row-desc">
+                      Fallback servers marked download-only cannot run upload measurements.
+                    </div>
+                  </div>
+                  <select
+                    className="select"
+                    value={form.speedtest_server_id || "cloudflare-edge"}
+                    disabled={!form.speedtest_enabled}
+                    onChange={(e) => update("speedtest_server_id", e.target.value)}
+                  >
+                    {(speedtestServers.length > 0
+                      ? speedtestServers
+                      : [
+                          { id: "cloudflare-edge", name: "Cloudflare Edge (Global Anycast)", upload_supported: true },
+                          { id: "ovh-proof", name: "OVH Proof Server (Download-only fallback)", upload_supported: false },
+                        ]
+                    ).map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}{s.upload_supported === false ? " (DL only)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="rd-settings-row">
+                <div>
+                  <div className="rd-settings-row-title">Measurement duration</div>
+                  <div className="rd-settings-row-desc">
+                    Longer windows collect more stable samples and exclude warm-up time.
+                  </div>
+                </div>
+                <select
+                  className="select"
+                  value={form.speedtest_duration_mode || "accurate"}
+                  disabled={!form.speedtest_enabled}
+                  onChange={(e) => update("speedtest_duration_mode", e.target.value)}
+                >
+                  <option value="standard">Standard (~30s)</option>
+                  <option value="accurate">Accurate — Recommended (~50s)</option>
+                  <option value="extended">Extended (~70s+)</option>
+                </select>
+              </div>
+
+              <div className="rd-settings-row">
+                <div>
+                  <div className="rd-settings-row-title">Repeated measurements</div>
+                  <div className="rd-settings-row-desc">
+                    Run multiple consecutive passes per direction for tighter confidence on unstable links.
+                  </div>
+                </div>
+                <select
+                  className="select"
+                  value={String(form.speedtest_repeats ?? 1)}
+                  disabled={!form.speedtest_enabled}
+                  onChange={(e) => update("speedtest_repeats", Number(e.target.value))}
+                >
+                  <option value="1">1 pass (default)</option>
+                  <option value="2">2 passes</option>
+                  <option value="3">3 passes</option>
+                </select>
+              </div>
+
+              <ToggleRow
+                title="Save completed tests to local history"
+                desc="Stores up to 200 completed runs locally in SQLite. Cancelled or failed tests are never saved."
+                checked={Boolean(form.speedtest_save_history ?? true)}
+                onChange={(v) => update("speedtest_save_history", v)}
+              />
+
+              <ToggleRow
+                title="Expand advanced diagnostics by default"
+                desc="Show median/mean/min/max, CV%, sample counts, warm-up duration, and retry stats automatically."
+                checked={Boolean(form.speedtest_show_diagnostics)}
+                onChange={(v) => update("speedtest_show_diagnostics", v)}
+              />
+
+              <div className="rd-settings-row" style={{ marginTop: 8 }}>
+                <div>
+                  <div className="rd-settings-row-title">Speed test history</div>
+                  <div className="rd-settings-row-desc">
+                    Remove all saved speed test records from your local database.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => handleReset("speedtest_history")}
+                >
+                  <Trash2 size={14} /> Clear history
+                </button>
+              </div>
+
+              <p className="rd-note-inline" style={{ marginTop: 10 }}>
+                Approved endpoints: <span className="mono">speed.cloudflare.com</span> (download, upload, latency) and{" "}
+                <span className="mono">proof.ovh.net</span> (download-only fallback). Upload tests send generated random bytes only—never personal files.
+                HTTPS probes cannot measure genuine ICMP packet loss, so NetTrack displays &ldquo;Not available&rdquo; honestly.
+              </p>
             </section>
           )}
 

@@ -42,17 +42,43 @@ function describeArc(cx, cy, r, startDeg, endDeg) {
 
 const PHASE_LABELS = {
   idle: "Ready",
-  latency: "Measuring Ping",
+  checking_connection: "Checking connection",
+  discovering_servers: "Finding servers",
+  selecting_server: "Selecting server",
+  idle_latency: "Idle ping",
+  latency: "Idle ping",
+  preparing_download: "Preparing download",
   download: "Download",
+  preparing_upload: "Preparing upload",
   upload: "Upload",
+  loaded_latency: "Loaded latency",
+  validating: "Validating",
+  calculating: "Finalizing",
   done: "Complete",
+  cancelled: "Cancelled",
   error: "Error",
 };
+
+const ACTIVE_PHASES = new Set([
+  "checking_connection",
+  "discovering_servers",
+  "selecting_server",
+  "idle_latency",
+  "latency",
+  "preparing_download",
+  "download",
+  "preparing_upload",
+  "upload",
+  "loaded_latency",
+  "validating",
+  "calculating",
+]);
 
 export default function SpeedometerGauge({
   mbps = 0,
   phase = "idle",
   progress = 0,
+  stageLabel = "",
 }) {
   const targetMbps = Math.max(0, Number(mbps) || 0);
   const [displayMbps, setDisplayMbps] = useState(targetMbps);
@@ -81,14 +107,16 @@ export default function SpeedometerGauge({
 
   const ratio = mbpsToRatio(displayMbps);
   const activeDeg = START_DEG + ratio * SWEEP_DEG;
-  const isUpload = phase === "upload";
-  const isActive = phase === "download" || phase === "upload" || phase === "latency";
+  const isUpload = phase === "upload" || phase === "preparing_upload";
+  const isActive = ACTIVE_PHASES.has(phase);
   const needleTip = polarToXY(CX, CY, RADIUS - 24, activeDeg);
   const needleTail = polarToXY(CX, CY, 16, activeDeg + 180);
 
   const trackPath = describeArc(CX, CY, RADIUS, START_DEG, END_DEG);
   const activePath = describeArc(CX, CY, RADIUS, START_DEG, activeDeg);
   const gradId = isUpload ? "ntSpeedUlGrad" : "ntSpeedDlGrad";
+  const accentColor = isUpload ? "#3fe0a8" : "#608efb";
+  const subLabel = PHASE_LABELS[phase] || stageLabel || phase;
 
   const formattedVal = displayMbps >= 100 ? displayMbps.toFixed(1) : displayMbps.toFixed(displayMbps >= 10 ? 1 : 2);
 
@@ -98,20 +126,20 @@ export default function SpeedometerGauge({
         viewBox="0 0 360 278"
         className="speedo-svg"
         role="img"
-        aria-label={`Speedometer gauge showing ${formattedVal} Mbps (${PHASE_LABELS[phase] || phase})`}
+        aria-label={`Speedometer gauge showing ${formattedVal} Mbps (${subLabel})`}
       >
         <defs>
           <linearGradient id="ntSpeedDlGrad" x1="0%" y1="100%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#0B3DA3" />
-            <stop offset="100%" stopColor="#4169E1" />
+            <stop offset="0%" stopColor="#1E46A8" />
+            <stop offset="100%" stopColor="#608efb" />
           </linearGradient>
           <linearGradient id="ntSpeedUlGrad" x1="0%" y1="100%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#2E5BD6" />
-            <stop offset="100%" stopColor="#7EA6F6" />
+            <stop offset="0%" stopColor="#199E70" />
+            <stop offset="100%" stopColor="#3fe0a8" />
           </linearGradient>
           <radialGradient id="ntSpeedGlow" cx="50%" cy="62%" r="52%">
-            <stop offset="0%" stopColor={isUpload ? "#7EA6F6" : "#4169E1"} stopOpacity={isActive ? "0.18" : "0.06"} />
-            <stop offset="100%" stopColor="#191A20" stopOpacity="0" />
+            <stop offset="0%" stopColor={accentColor} stopOpacity={isActive ? "0.14" : "0.04"} />
+            <stop offset="100%" stopColor="#111115" stopOpacity="0" />
           </radialGradient>
         </defs>
 
@@ -122,8 +150,8 @@ export default function SpeedometerGauge({
         <path
           d={trackPath}
           fill="none"
-          stroke="#252730"
-          strokeWidth="16"
+          stroke="#22252E"
+          strokeWidth="15"
           strokeLinecap="round"
         />
 
@@ -133,12 +161,12 @@ export default function SpeedometerGauge({
             d={activePath}
             fill="none"
             stroke={`url(#${gradId})`}
-            strokeWidth="16"
+            strokeWidth="15"
             strokeLinecap="round"
           />
         )}
 
-        {/* Major & minor tick marks + numeric scale labels */}
+        {/* Major tick marks + numeric scale labels */}
         {TICKS.map((tickVal, idx) => {
           const deg = START_DEG + (idx / (TICKS.length - 1)) * SWEEP_DEG;
           const inner = polarToXY(CX, CY, RADIUS - 15, deg);
@@ -153,7 +181,7 @@ export default function SpeedometerGauge({
                 y1={inner.y}
                 x2={outer.x}
                 y2={outer.y}
-                stroke={reached ? (isUpload ? "#7EA6F6" : "#4169E1") : "#444756"}
+                stroke={reached ? accentColor : "#3B3F4C"}
                 strokeWidth="2.2"
                 strokeLinecap="round"
               />
@@ -163,7 +191,7 @@ export default function SpeedometerGauge({
                 textAnchor="middle"
                 fontSize="11.5"
                 fontWeight="550"
-                fill={reached ? "#FFFFFF" : "#8E919D"}
+                fill={reached ? "#FFFFFF" : "#7F8596"}
                 style={{ fontVariantNumeric: "tabular-nums" }}
               >
                 {labelText}
@@ -184,7 +212,7 @@ export default function SpeedometerGauge({
               y1={inner.y}
               x2={outer.x}
               y2={outer.y}
-              stroke="#343744"
+              stroke="#2C303A"
               strokeWidth="1.4"
               strokeLinecap="round"
             />
@@ -197,14 +225,14 @@ export default function SpeedometerGauge({
           y1={needleTail.y}
           x2={needleTip.x}
           y2={needleTip.y}
-          stroke={isUpload ? "#7EA6F6" : "#FFFFFF"}
-          strokeWidth="3.5"
+          stroke={isUpload ? "#3fe0a8" : "#FFFFFF"}
+          strokeWidth="3.2"
           strokeLinecap="round"
         />
 
         {/* Needle hub */}
-        <circle cx={CX} cy={CY} r="10" fill="#202127" stroke={isUpload ? "#7EA6F6" : "#4169E1"} strokeWidth="3" />
-        <circle cx={CX} cy={CY} r="3.2" fill="#FFFFFF" />
+        <circle cx={CX} cy={CY} r="9.5" fill="#181920" stroke={accentColor} strokeWidth="2.8" />
+        <circle cx={CX} cy={CY} r="3" fill="#FFFFFF" />
 
         {/* Digital center readout */}
         <text
@@ -222,11 +250,11 @@ export default function SpeedometerGauge({
           x={CX}
           y={CY + 65}
           textAnchor="middle"
-          fontSize="12.5"
+          fontSize="12"
           fontWeight="550"
-          fill="#A6A6A6"
+          fill="#9A9EA9"
         >
-          Mbps · {PHASE_LABELS[phase] || phase}
+          Mbps · {subLabel}
         </text>
       </svg>
 
@@ -235,10 +263,10 @@ export default function SpeedometerGauge({
           <div
             className="speedo-progress-fill"
             style={{
-              width: `${Math.max(4, Math.min(100, Number(progress) || 0))}%`,
+              width: `${Math.max(2, Math.min(100, Number(progress) || 0))}%`,
               background: isUpload
-                ? "linear-gradient(90deg, #2E5BD6, #7EA6F6)"
-                : "linear-gradient(90deg, #0B3DA3, #4169E1)",
+                ? "linear-gradient(90deg, #199E70, #3fe0a8)"
+                : "linear-gradient(90deg, #1E46A8, #608efb)",
             }}
           />
         </div>

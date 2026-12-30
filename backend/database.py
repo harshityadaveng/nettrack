@@ -29,6 +29,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "poll_interval_ms": 1000,
     "etw_enabled": True,
     "speedtest_enabled": True,
+    "speedtest_auto_server": True,
+    "speedtest_server_id": "auto",
+    "speedtest_duration_mode": "accurate",
+    "speedtest_repeats": 1,
+    "speedtest_save_history": True,
+    "speedtest_show_diagnostics": False,
     "screen_time_enabled": True,
     "screen_time_idle_seconds": 180,
     "screen_time_daily_goal_hours": 0.0,
@@ -150,6 +156,34 @@ class NetTrackDatabase:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_screen_time_apps_date ON screen_time_apps_daily(date);
+
+                CREATE TABLE IF NOT EXISTS speed_test_history (
+                    test_id TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    download_mbps REAL,
+                    upload_mbps REAL,
+                    idle_ping_ms REAL,
+                    download_loaded_ping_ms REAL,
+                    upload_loaded_ping_ms REAL,
+                    jitter_ms REAL,
+                    packet_loss_pct REAL,
+                    packet_loss_status TEXT,
+                    server_id TEXT,
+                    server_name TEXT,
+                    provider TEXT,
+                    server_location TEXT,
+                    colo TEXT,
+                    upload_supported INTEGER NOT NULL DEFAULT 1,
+                    duration_seconds REAL NOT NULL DEFAULT 0,
+                    bytes_transferred INTEGER NOT NULL DEFAULT 0,
+                    confidence TEXT,
+                    confidence_reasons TEXT,
+                    background_traffic_detected INTEGER NOT NULL DEFAULT 0,
+                    diagnostics_json TEXT
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_speed_test_created ON speed_test_history(created_at DESC);
                 """
             )
             for key, val in DEFAULT_SETTINGS.items():
@@ -517,6 +551,11 @@ class NetTrackDatabase:
             self.conn.execute("DELETE FROM screen_time_apps_daily")
             self.conn.commit()
 
+    def clear_speed_test_history(self) -> None:
+        with self.lock:
+            self.conn.execute("DELETE FROM speed_test_history")
+            self.conn.commit()
+
     def clear_history(self) -> None:
         with self.lock:
             self.conn.execute("DELETE FROM hourly_usage")
@@ -524,7 +563,99 @@ class NetTrackDatabase:
             self.conn.execute("DELETE FROM alerts")
             self.conn.execute("DELETE FROM screen_time_hourly")
             self.conn.execute("DELETE FROM screen_time_apps_daily")
+            self.conn.execute("DELETE FROM speed_test_history")
             self.conn.commit()
+
+    # ------------------------------------------------------------------
+    # Speed test history persistence (completed runs only)
+    # ------------------------------------------------------------------
+
+    def record_speed_test(self, result: dict[str, Any], max_records: int = 200) -> None:
+        if result.get("status") != "completed":
+            return
+        test_id = str(result.get("test_id") or "")
+        if not test_id:
+            return
+        created_at = str(result.get("completed_at") or dt.datetime.now().isoformat(timespec="seconds"))
+        with self.lock:
+            self.conn.execute(
+                """
+                INSERT OR REPLACE INTO speed_test_history (
+                    test_id, created_at, status, download_mbps, upload_mbps,
+                    idle_ping_ms, download_loaded_ping_ms, upload_loaded_ping_ms,
+                    jitter_ms, packet_loss_pct, packet_loss_status,
+                    server_id, server_name, provider, server_location, colo,
+                    upload_supported, duration_seconds, bytes_transferred,
+                    confidence, confidence_reasons, background_traffic_detected,
+                    diagnostics_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    test_id,
+                    created_at,
+                    "completed",
+                    result.get("download_mbps"),
+                    result.get("upload_mbps"),
+                    result.get("idle_ping_ms"),
+                    result.get("download_loaded_ping_ms"),
+                    result.get("upload_loaded_ping_ms"),
+                    result.get("jitter_ms"),
+                    result.get("packet_loss_pct"),
+                    result.get("packet_loss_status") or "Not available",
+                    result.get("server_id"),
+                    result.get("server_name"),
+                    result.get("provider"),
+                    result.get("server_location"),
+                    result.get("colo"),
+                    1 if result.get("upload_supported", True) else 0,
+                    float(result.get("duration_seconds") or 0.0),
+                    int(result.get("bytes_transferred") or 0),
+                    result.get("confidence"),
+                    json.dumps(result.get("confidence_reasons") or []),
+                    1 if result.get("background_traffic_detected") else 0,
+                    json.dumps(result.get("diagnostics") or {}),
+                ),
+            )
+            # Keep history bounded cleanly
+            self.conn.execute(
+                """
+                DELETE FROM speed_test_history
+                WHERE test_id NOT IN (
+                    SELECT test_id FROM speed_test_history ORDER BY created_at DESC LIMIT ?
+                )
+                """,
+                (max(1, int(max_records)),),
+            )
+            self.conn.commit()
+
+    def get_speed_test_history(self, limit: int = 50) -> list[dict[str, Any]]:
+        limit = max(1, min(200, int(limit)))
+        with self.lock:
+            rows = self.conn.execute(
+                """
+                SELECT * FROM speed_test_history
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            item["upload_supported"] = bool(item.get("upload_supported"))
+            item["background_traffic_detected"] = bool(item.get("background_traffic_detected"))
+            item["completed_at"] = item.get("created_at")
+            try:
+                item["confidence_reasons"] = json.loads(item.get("confidence_reasons") or "[]")
+            except (TypeError, ValueError):
+                item["confidence_reasons"] = []
+            try:
+                item["diagnostics"] = json.loads(item.get("diagnostics_json") or "{}")
+            except (TypeError, ValueError):
+                item["diagnostics"] = {}
+            item.pop("diagnostics_json", None)
+            out.append(item)
+        return out
 
     # ------------------------------------------------------------------
     # Screen time persistence (full laptop + app-wise)

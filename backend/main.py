@@ -25,7 +25,8 @@ from database import DEFAULT_DB_PATH, NetTrackDatabase, compute_billing_cycle
 from models import AckAlertRequest, PauseRequest, ResetRequest, SettingsUpdate
 from services.collector import BackgroundCollector
 from services.exporter import build_apps_csv, build_screentime_csv, build_usage_csv
-from services.speedtest_svc import run_speed_test, stream_speed_test
+from services.speedtest_servers import list_configured_servers
+from services.speedtest_svc import SpeedTestManager
 
 
 def _resolve_data_dir() -> Path:
@@ -73,6 +74,31 @@ from version import APP_VERSION
 db = NetTrackDatabase(DB_PATH)
 collector = BackgroundCollector(db)
 
+
+def _get_active_adapter_snapshot() -> dict | None:
+    """Return the currently active physical adapter for mid-test network change detection."""
+    adapters = collector.net.latest_adapters or []
+    for ad in adapters:
+        if not ad.get("is_virtual") and ad.get("is_up") and ad.get("type") in ("wifi", "ethernet"):
+            return {
+                "name": ad.get("name"),
+                "type": ad.get("type"),
+                "ipv4": ad.get("ipv4"),
+            }
+    return None
+
+
+def _get_background_traffic_bps() -> tuple[float, float]:
+    with collector._lock:
+        return (float(collector.live_rx_bps or 0.0), float(collector.live_tx_bps or 0.0))
+
+
+speedtest_manager = SpeedTestManager(
+    adapter_snapshot_fn=_get_active_adapter_snapshot,
+    bg_traffic_fn=_get_background_traffic_bps,
+    on_complete_fn=db.record_speed_test,
+)
+
 _shutdown_callback = None
 
 
@@ -117,6 +143,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         stop_update_loop.set()
+        speedtest_manager.cancel_active()
         collector.stop()
         db.close()
 
@@ -437,22 +464,85 @@ def ack_alert(payload: AckAlertRequest) -> dict:
     return {"ok": True}
 
 
+def _resolve_speedtest_options(
+    settings: dict,
+    server_id: str | None = None,
+    duration_mode: str | None = None,
+    repeats: int | None = None,
+) -> dict:
+    auto_server = bool(settings.get("speedtest_auto_server", True))
+    chosen_server = server_id
+    if not chosen_server:
+        chosen_server = "auto" if auto_server else (settings.get("speedtest_server_id") or "auto")
+    mode = duration_mode or settings.get("speedtest_duration_mode") or "accurate"
+    if mode not in ("standard", "accurate", "extended"):
+        mode = "accurate"
+    rep_val = repeats if repeats is not None else int(settings.get("speedtest_repeats", 1) or 1)
+    rep_val = max(1, min(3, int(rep_val)))
+    return {
+        "server_id": chosen_server,
+        "duration_mode": mode,
+        "repeats": rep_val,
+        "save_history": bool(settings.get("speedtest_save_history", True)),
+    }
+
+
+@app.get("/api/speedtest/servers")
+def get_speedtest_servers(probe: bool = Query(default=False)) -> dict:
+    if probe:
+        servers = speedtest_manager.discover(timeout=5.0)
+    else:
+        servers = list_configured_servers()
+    return {"servers": servers}
+
+
+@app.get("/api/speedtest/status")
+def get_speedtest_status() -> dict:
+    return speedtest_manager.get_status()
+
+
+@app.post("/api/speedtest/cancel")
+def cancel_speedtest() -> dict:
+    cancelled = speedtest_manager.cancel_active()
+    return {"ok": True, "cancelled": cancelled}
+
+
+@app.get("/api/speedtest/history")
+def get_speedtest_history(limit: int = Query(default=30, ge=1, le=200)) -> dict:
+    return {"history": db.get_speed_test_history(limit=limit)}
+
+
 @app.post("/api/speedtest")
-def trigger_speedtest() -> dict:
+def trigger_speedtest(
+    server_id: str | None = Query(default=None),
+    exclude_server_id: str | None = Query(default=None),
+    duration_mode: Literal["standard", "accurate", "extended"] | None = Query(default=None),
+    repeats: int | None = Query(default=None, ge=1, le=3),
+) -> dict:
     settings = db.get_settings()
     if not settings.get("speedtest_enabled", True):
         raise HTTPException(status_code=403, detail="External speed test is disabled in settings.")
-    return run_speed_test()
+    opts = _resolve_speedtest_options(settings, server_id=server_id, duration_mode=duration_mode, repeats=repeats)
+    final: dict = {}
+    for ev in speedtest_manager.run_stream(exclude_server_id=exclude_server_id, **opts):
+        final = ev
+    return final
 
 
 @app.get("/api/speedtest/stream")
-def stream_speedtest() -> StreamingResponse:
+def stream_speedtest(
+    server_id: str | None = Query(default=None),
+    exclude_server_id: str | None = Query(default=None),
+    duration_mode: Literal["standard", "accurate", "extended"] | None = Query(default=None),
+    repeats: int | None = Query(default=None, ge=1, le=3),
+) -> StreamingResponse:
     settings = db.get_settings()
     if not settings.get("speedtest_enabled", True):
         raise HTTPException(status_code=403, detail="External speed test is disabled in settings.")
+    opts = _resolve_speedtest_options(settings, server_id=server_id, duration_mode=duration_mode, repeats=repeats)
 
     def event_gen():
-        for ev in stream_speed_test():
+        for ev in speedtest_manager.run_stream(exclude_server_id=exclude_server_id, **opts):
             yield f"data: {json.dumps(ev)}\n\n"
 
     return StreamingResponse(
@@ -532,6 +622,8 @@ def reset_data(payload: ResetRequest) -> dict:
     elif payload.scope == "screen_time":
         db.clear_screen_time()
         collector.reset_screen_time()
+    elif payload.scope == "speedtest_history":
+        db.clear_speed_test_history()
     elif payload.scope == "history":
         db.clear_history()
         collector.reset_session()

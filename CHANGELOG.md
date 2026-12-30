@@ -5,6 +5,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 
 ## [Unreleased]
 
+### Added
+- **Complete Internet Speed Test engine (replacing the old "Something feels slow?" card on `Network`):**
+  - Approved endpoint registry (`backend/services/speedtest_servers.py`) with `speed.cloudflare.com` (full-duplex download, upload, latency) and `proof.ovh.net` (download-only fallback).
+  - Sustained multi-connection adaptive download and incompressible random (`os.urandom`) upload (`backend/services/speedtest_svc.py`), excluding warm-up time (`3–5s`), counting upload bytes **only** after HTTP 2xx acknowledgement, and zeroing random buffers immediately on exit.
+  - 12-probe keep-alive idle ping (median + consecutive-sample jitter), concurrent download-loaded and upload-loaded latency sampling, and honest `"Not available"` packet loss reporting on HTTPS-only probes.
+  - Statistical validation (`median`, `mean`, `min`, `max`, `std_dev`, `cv_pct`, `sample_count`, `failed_transfers`) with `High` / `Medium` / `Low` confidence rating and plain-language reasons.
+  - Single active run lock, immediate socket-level cancellation (`POST /api/speedtest/cancel`), mid-test network interface switch abort, and background traffic detection warning.
+  - Persistent SQLite `speed_test_history` table (completed runs only, bounded to 200 records) with expandable detail view and clear history (`POST /api/reset` `scope="speedtest_history"`).
+  - Dedicated `Settings → Speed test` section (enable toggle, auto/manual server selection, duration mode, repeated measurements `1–3`, save history, default advanced diagnostics toggle, clear history).
+  - Automated loopback test suite (`tests/test_speedtest.py`).
+
+### Removed
+- Removed the obsolete **"Something feels slow?"** card (`Test latency` / `View apps` buttons, `checking` state, `handleTestLatency`) from `Network.jsx`.
+- Removed `localStorage`-based single speed test persistence (`nettrack_last_speedtest_v1`) in favor of SQLite `speed_test_history`.
+
 ## [1.0.18-beta.3] — 2026-12-30 *(Beta Pre-Release)*
 
 ### Added
