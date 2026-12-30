@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from "react";
 import { ArrowUpDown, Download, Info, Search, ShieldAlert } from "lucide-react";
 import AppShareChart from "../charts/AppShareChart.jsx";
+import AppAvatar from "../components/AppAvatar.jsx";
 import StatCard from "../components/StatCard.jsx";
 import { api } from "../services/api.js";
 import { usePolling } from "../hooks/usePolling.js";
@@ -210,7 +211,12 @@ export default function Applications({ settings }) {
               <tbody>
                 {filteredMeasured.map((a) => (
                   <tr key={a.process_name}>
-                    <td style={{ fontWeight: 560 }}>{a.app_name}</td>
+                    <td style={{ fontWeight: 560 }}>
+                      <span className="app-name-cell">
+                        <AppAvatar name={a.app_name || a.process_name} />
+                        <span>{a.app_name}</span>
+                      </span>
+                    </td>
                     <td className="mono text-muted">{a.process_name} {a.last_pid ? `(${a.last_pid})` : ""}</td>
                     <td className="num">{formatBytes(a.rx_bytes, unitMode)}</td>
                     <td className="num">{formatBytes(a.tx_bytes, unitMode)}</td>
@@ -257,7 +263,12 @@ export default function Applications({ settings }) {
               ) : (
                 filteredActive.map((a) => (
                   <tr key={`${a.process_name}-${a.pid}`}>
-                    <td style={{ fontWeight: 560 }}>{a.app_name}</td>
+                    <td style={{ fontWeight: 560 }}>
+                      <span className="app-name-cell">
+                        <AppAvatar name={a.app_name || a.process_name} />
+                        <span>{a.app_name}</span>
+                      </span>
+                    </td>
                     <td className="mono text-muted">{a.process_name} ({a.pid})</td>
                     <td className="mono text-muted">{a.protocols?.join(", ") || "—"}</td>
                     <td className="num">{a.established_count} / {a.active_connections}</td>

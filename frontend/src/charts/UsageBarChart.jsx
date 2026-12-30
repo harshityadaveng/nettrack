@@ -22,18 +22,18 @@ function CustomTooltip({ active, payload, label, unitMode }) {
           <span className="dot dl" />
           Download
         </span>
-        <span className="mono" style={{ color: "#FFFFFF" }}>{formatBytes(rx, unitMode)}</span>
+        <span className="mono chart-tooltip-val">{formatBytes(rx, unitMode)}</span>
       </div>
       <div className="chart-tooltip-row">
         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
           <span className="dot ul" />
           Upload
         </span>
-        <span className="mono" style={{ color: "#FFFFFF" }}>{formatBytes(tx, unitMode)}</span>
+        <span className="mono chart-tooltip-val">{formatBytes(tx, unitMode)}</span>
       </div>
-      <div className="chart-tooltip-row" style={{ borderTop: "1px solid #292A30", paddingTop: 4, marginTop: 4 }}>
+      <div className="chart-tooltip-row" style={{ borderTop: "1px solid var(--border)", paddingTop: 4, marginTop: 4 }}>
         <span>Total</span>
-        <span className="mono" style={{ color: "#FFFFFF", fontWeight: 600 }}>{formatBytes(rx + tx, unitMode)}</span>
+        <span className="mono chart-tooltip-val" style={{ fontWeight: 600 }}>{formatBytes(rx + tx, unitMode)}</span>
       </div>
     </div>
   );
@@ -44,28 +44,28 @@ export default function UsageBarChart({ data = [], unitMode = "decimal", height 
     <div style={{ width: "100%", height }}>
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={data} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
-          <CartesianGrid stroke="#292A30" strokeDasharray="3 3" vertical={false} />
+          <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" vertical={false} />
           <XAxis
             dataKey="label"
-            stroke="#767882"
-            tick={{ fill: "#A6A6A6", fontSize: 11 }}
+            stroke="var(--chart-axis-line)"
+            tick={{ fill: "var(--chart-axis)", fontSize: 11 }}
             tickLine={false}
             axisLine={false}
             minTickGap={16}
           />
           <YAxis
-            stroke="#767882"
-            tick={{ fill: "#A6A6A6", fontSize: 11 }}
+            stroke="var(--chart-axis-line)"
+            tick={{ fill: "var(--chart-axis)", fontSize: 11 }}
             tickLine={false}
             axisLine={false}
             width={72}
             tickFormatter={(v) => formatBytes(v, unitMode, 1)}
           />
-          <Tooltip content={<CustomTooltip unitMode={unitMode} />} cursor={{ fill: "rgba(255,255,255,0.03)" }} />
+          <Tooltip content={<CustomTooltip unitMode={unitMode} />} cursor={{ fill: "rgba(128,140,160,0.08)" }} />
           <Bar
             dataKey="rx"
             name="Download"
-            fill="#4169E1"
+            fill="var(--accent-dl)"
             stackId={stacked ? "usage" : undefined}
             radius={stacked ? [0, 0, 0, 0] : [4, 4, 0, 0]}
             maxBarSize={36}
@@ -73,7 +73,7 @@ export default function UsageBarChart({ data = [], unitMode = "decimal", height 
           <Bar
             dataKey="tx"
             name="Upload"
-            fill="#7EA6F6"
+            fill="var(--accent-ul)"
             stackId={stacked ? "usage" : undefined}
             radius={[4, 4, 0, 0]}
             maxBarSize={36}

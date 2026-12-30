@@ -211,3 +211,33 @@ export function FestiveBanner({ announcement, snowEnabled, onToggleSnow, onDismi
     </section>
   );
 }
+
+export function FestiveSlimStrip({ announcement, onExpand, onDismiss }) {
+  if (!announcement?.active) return null;
+  return (
+    <div className="festive-slim-strip" role="status">
+      <div className="festive-slim-left">
+        <Snowflake size={14} style={{ color: "#93c5fd", flexShrink: 0 }} />
+        <strong style={{ fontWeight: 620 }}>{announcement.title || "Happy New Year 2027!"}</strong>
+        <span style={{ opacity: 0.78, overflow: "hidden", textOverflow: "ellipsis" }}>
+          {announcement.message || "Wishing you fast speeds and an amazing year ahead!"}
+        </span>
+      </div>
+      <div className="festive-slim-actions">
+        <button type="button" className="festive-slim-btn" onClick={onExpand}>
+          View card
+        </button>
+        <button
+          type="button"
+          className="festive-slim-btn"
+          onClick={onDismiss}
+          aria-label="Dismiss seasonal notice"
+          title="Dismiss"
+          style={{ padding: "3px 6px" }}
+        >
+          <X size={12} />
+        </button>
+      </div>
+    </div>
+  );
+}

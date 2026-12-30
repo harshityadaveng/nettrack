@@ -21,7 +21,7 @@ function CustomTooltip({ active, payload, label, unitMode }) {
             <span className="dot" style={{ background: entry.color }} />
             {entry.name}
           </span>
-          <span className="mono" style={{ color: "#FFFFFF" }}>
+          <span className="mono chart-tooltip-val">
             {formatSpeed(entry.value, unitMode)}
           </span>
         </div>
@@ -37,26 +37,26 @@ export default function LiveSpeedChart({ data = [], unitMode = "decimal" }) {
         <AreaChart data={data} margin={{ top: 8, right: 8, left: 4, bottom: 0 }}>
           <defs>
             <linearGradient id="ntDlGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#4169E1" stopOpacity={0.34} />
-              <stop offset="100%" stopColor="#4169E1" stopOpacity={0.02} />
+              <stop offset="0%" stopColor="var(--accent-dl)" stopOpacity={0.32} />
+              <stop offset="100%" stopColor="var(--accent-dl)" stopOpacity={0.02} />
             </linearGradient>
             <linearGradient id="ntUlGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#7EA6F6" stopOpacity={0.22} />
-              <stop offset="100%" stopColor="#7EA6F6" stopOpacity={0.01} />
+              <stop offset="0%" stopColor="var(--accent-ul)" stopOpacity={0.24} />
+              <stop offset="100%" stopColor="var(--accent-ul)" stopOpacity={0.01} />
             </linearGradient>
           </defs>
-          <CartesianGrid stroke="#292A30" strokeDasharray="3 3" vertical={false} />
+          <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" vertical={false} />
           <XAxis
             dataKey="ts"
-            stroke="#767882"
-            tick={{ fill: "#A6A6A6", fontSize: 11 }}
+            stroke="var(--chart-axis-line)"
+            tick={{ fill: "var(--chart-axis)", fontSize: 11 }}
             tickLine={false}
             axisLine={false}
             minTickGap={32}
           />
           <YAxis
-            stroke="#767882"
-            tick={{ fill: "#A6A6A6", fontSize: 11 }}
+            stroke="var(--chart-axis-line)"
+            tick={{ fill: "var(--chart-axis)", fontSize: 11 }}
             tickLine={false}
             axisLine={false}
             width={76}
@@ -67,7 +67,7 @@ export default function LiveSpeedChart({ data = [], unitMode = "decimal" }) {
             type="monotone"
             dataKey="download_bps"
             name="Download"
-            stroke="#4169E1"
+            stroke="var(--accent-dl)"
             strokeWidth={2}
             fill="url(#ntDlGrad)"
             isAnimationActive={false}
@@ -76,7 +76,7 @@ export default function LiveSpeedChart({ data = [], unitMode = "decimal" }) {
             type="monotone"
             dataKey="upload_bps"
             name="Upload"
-            stroke="#7EA6F6"
+            stroke="var(--accent-ul)"
             strokeWidth={1.75}
             fill="url(#ntUlGrad)"
             isAnimationActive={false}

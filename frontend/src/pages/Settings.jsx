@@ -165,7 +165,14 @@ function normalizeFormValue(key, val) {
   return val;
 }
 
-export default function Settings({ settings, onSettingsUpdated }) {
+export default function Settings({
+  settings,
+  onSettingsUpdated,
+  useNewUI = false,
+  onToggleNewUI,
+  themePref = "dark",
+  onChangeTheme,
+}) {
   const desktopBridge = typeof window !== "undefined" ? window.nettrackDesktop : null;
   const [activeSection, setActiveSection] = useState("general");
   const [query, setQuery] = useState("");
@@ -450,13 +457,74 @@ export default function Settings({ settings, onSettingsUpdated }) {
         {/* Right Active Settings Pane */}
         <div className="settings-content">
           {activeSection === "general" && (
-            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-              <div className="card-head" style={{ marginBottom: 0 }}>
-                <div>
-                  <h2 className="card-title">{activeMeta.label}</h2>
-                  <p className="card-sub">Units, billing cycle timing, polling frequency, and desktop startup</p>
+            <>
+              <section className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                <div className="card-head" style={{ marginBottom: 0 }}>
+                  <div>
+                    <h2 className="card-title">Appearance &amp; UI Preview</h2>
+                    <p className="card-sub">Switch between the classic topbar and the new Bento Command Center preview</p>
+                  </div>
+                  <span className="badge blue">Testing</span>
                 </div>
-              </div>
+
+                <div className="ui-mode-grid" role="radiogroup" aria-label="Interface style">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!useNewUI}
+                    className={`ui-mode-card ${!useNewUI ? "active" : ""}`}
+                    onClick={() => onToggleNewUI?.(false)}
+                  >
+                    <div style={{ fontWeight: 650, fontSize: 13 }}>Classic Topbar UI</div>
+                    <div className="text-muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+                      Current v1.0.17 horizontal pill navigation
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={useNewUI}
+                    className={`ui-mode-card ${useNewUI ? "active" : ""}`}
+                    onClick={() => onToggleNewUI?.(true)}
+                  >
+                    <div style={{ fontWeight: 650, fontSize: 13 }}>Bento Command Center</div>
+                    <div className="text-muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+                      Left rail, ring hero cards, unified charts, Ctrl+K
+                    </div>
+                  </button>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                  <div>
+                    <div style={{ fontWeight: 550, fontSize: 13 }}>Color theme</div>
+                    <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>Match Windows or force Dark / Light mode</div>
+                  </div>
+                  <div className="segmented" role="group" aria-label="Color theme">
+                    {[
+                      { id: "dark", label: "Dark" },
+                      { id: "light", label: "Light" },
+                      { id: "system", label: "System" },
+                    ].map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className={`seg-btn ${themePref === t.id ? "active" : ""}`}
+                        onClick={() => onChangeTheme?.(t.id)}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
+
+              <section className="card" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+                <div className="card-head" style={{ marginBottom: 0 }}>
+                  <div>
+                    <h2 className="card-title">{activeMeta.label}</h2>
+                    <p className="card-sub">Units, billing cycle timing, polling frequency, and desktop startup</p>
+                  </div>
+                </div>
 
               <div className="form-grid">
                 <label className="field">
@@ -466,8 +534,8 @@ export default function Settings({ settings, onSettingsUpdated }) {
                     value={form.unit_mode ?? "decimal"}
                     onChange={(e) => update("unit_mode", e.target.value)}
                   >
-                    <option value="decimal">Decimal — KB, MB, GB (1000-based, ISP standard)</option>
-                    <option value="binary">Binary — KiB, MiB, GiB (1024-based, OS standard)</option>
+                    <option value="decimal">Decimal — KB, MB, GB (1000, ISP)</option>
+                    <option value="binary">Binary — KiB, MiB, GiB (1024, OS)</option>
                   </select>
                   <span className="field-hint">Applies across charts, cards, and limits.</span>
                 </label>
@@ -528,7 +596,8 @@ export default function Settings({ settings, onSettingsUpdated }) {
                   )}
                 </div>
               )}
-            </section>
+              </section>
+            </>
           )}
 
           {activeSection === "widget" && (

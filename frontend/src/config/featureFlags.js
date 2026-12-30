@@ -20,11 +20,12 @@ export const DEFAULT_FEATURE_FLAGS = Object.freeze({
   showDailyProjection: true,
   showWidgetGlow: true,
   showScreenTime: true,
+  useNewShellUI: false,
 });
 
 export const STAGING_FEATURE_FLAGS = Object.freeze({
   // Enable experimental flags on staging builds here before promoting to production:
-  // Example: compactOverviewCards: true,
+  useNewShellUI: true,
 });
 
 export function getReleaseChannel() {
@@ -60,7 +61,7 @@ export function resolveFeatureFlags(remoteFlags = {}, options = {}) {
   const localOverrides = options.localOverrides ?? readLocalFlagOverrides();
   const resolved = { ...DEFAULT_FEATURE_FLAGS };
 
-  if (channel === "staging") {
+  if (channel === "staging" || (typeof import.meta !== "undefined" && import.meta.env?.DEV)) {
     for (const [k, v] of Object.entries(STAGING_FEATURE_FLAGS)) {
       if (k in DEFAULT_FEATURE_FLAGS && typeof v === "boolean") {
         resolved[k] = v;

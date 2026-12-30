@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import ScreenTimeChart from "../charts/ScreenTimeChart.jsx";
+import AppAvatar from "../components/AppAvatar.jsx";
 import StatCard from "../components/StatCard.jsx";
 import ProgressBar from "../components/ProgressBar.jsx";
 import { api } from "../services/api.js";
@@ -288,12 +289,15 @@ export default function ScreenTime({ settings }) {
               <span className="text-muted">Active</span>
             </span>
             <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#384152", display: "inline-block" }} />
+              <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--accent-idle)", display: "inline-block" }} />
               <span className="text-muted">Idle / Locked</span>
             </span>
           </div>
         </div>
-        <ScreenTimeChart data={chartData} />
+        <ScreenTimeChart
+          data={chartData}
+          dailyGoalSeconds={range !== "today" && totals.daily_goal_seconds > 0 ? totals.daily_goal_seconds : 0}
+        />
       </section>
 
       {/* Search + App-wise Table */}
@@ -361,7 +365,12 @@ export default function ScreenTime({ settings }) {
               <tbody>
                 {filteredApps.map((app) => (
                   <tr key={app.process_name}>
-                    <td style={{ fontWeight: 550 }}>{app.app_name}</td>
+                    <td style={{ fontWeight: 550 }}>
+                      <span className="app-name-cell">
+                        <AppAvatar name={app.app_name || app.process_name} />
+                        <span>{app.app_name}</span>
+                      </span>
+                    </td>
                     <td className="mono text-muted" style={{ fontSize: 12 }}>{app.process_name}</td>
                     <td className="num mono" style={{ fontWeight: 600 }}>{formatDuration(app.active_seconds)}</td>
                     <td>

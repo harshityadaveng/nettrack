@@ -19,6 +19,7 @@ const ALLOWED_FEATURE_FLAGS = new Set([
   "showDailyProjection",
   "showWidgetGlow",
   "showScreenTime",
+  "useNewShellUI",
 ]);
 const ALLOWED_TEXT_KEYS = new Set([
   "overviewSubtitle",

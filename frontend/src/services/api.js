@@ -62,6 +62,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ scope }),
     }),
+  setPaused: (paused) =>
+    request("/api/pause", {
+      method: "POST",
+      body: JSON.stringify({ paused: Boolean(paused) }),
+    }),
   updateStatus: () => request("/api/update/status"),
   checkUpdate: (force = false) => request(`/api/update/check?force=${force ? "true" : "false"}`),
   downloadUpdate: () => request("/api/update/download", { method: "POST" }),
