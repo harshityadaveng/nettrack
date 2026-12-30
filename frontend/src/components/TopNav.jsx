@@ -1,13 +1,12 @@
 import React from "react";
-import { Activity, BarChart3, AppWindow, Clock, Network, Settings, Snowflake } from "lucide-react";
 
 const TABS = [
-  { id: "overview", label: "Overview", icon: Activity },
-  { id: "usage", label: "Data Usage", icon: BarChart3 },
-  { id: "apps", label: "Applications", icon: AppWindow },
-  { id: "screentime", label: "Screen Time", icon: Clock },
-  { id: "network", label: "Network", icon: Network },
-  { id: "settings", label: "Settings", icon: Settings },
+  { id: "overview", label: "Today" },
+  { id: "usage", label: "Data" },
+  { id: "screentime", label: "Screen time" },
+  { id: "apps", label: "Apps" },
+  { id: "network", label: "Network" },
+  { id: "settings", label: "Settings" },
 ];
 
 export default function TopNav({
@@ -17,9 +16,6 @@ export default function TopNav({
   latencyMs,
   backendError,
   updateInfo,
-  hasSeasonalTheme,
-  showWinter,
-  onToggleWinter,
   showScreenTime = true,
 }) {
   const visibleTabs = TABS.filter((t) => t.id !== "screentime" || showScreenTime);
@@ -28,18 +24,28 @@ export default function TopNav({
     <div className="topnav-wrap">
       <header className="topnav">
         <div className="brand">
-          <img
-            src="/favicon-64x64.png?v=2"
-            alt="NetTrack"
-            width={34}
-            height={34}
-            style={{ borderRadius: 9, display: "block", flexShrink: 0 }}
-          />
-          <span className="brand-name">NetTrack</span>
+          <button
+            type="button"
+            className="brand-name"
+            onClick={() => onSelectTab("overview")}
+            style={{
+              background: "none",
+              border: "none",
+              padding: 0,
+              cursor: "pointer",
+              font: "inherit",
+              fontSize: 20,
+              fontWeight: 700,
+              letterSpacing: "-0.025em",
+              color: "var(--text-main)",
+            }}
+          >
+            NetTrack
+          </button>
         </div>
 
         <nav className="nav-links" role="tablist" aria-label="NetTrack navigation">
-          {visibleTabs.map(({ id, label, icon: Icon }) => {
+          {visibleTabs.map(({ id, label }) => {
             const active = activeTab === id;
             return (
               <button
@@ -50,25 +56,13 @@ export default function TopNav({
                 className={`nav-tab ${active ? "active" : ""}`}
                 onClick={() => onSelectTab(id)}
               >
-                <Icon size={15} />
-                <span>{label}</span>
+                {label}
               </button>
             );
           })}
         </nav>
 
         <div className="nav-status">
-          {hasSeasonalTheme && (
-            <button
-              type="button"
-              className={`winter-nav-toggle ${showWinter ? "active" : ""}`}
-              onClick={onToggleWinter}
-              title={showWinter ? "Hide winter decoration" : "Show New Year 2027 decoration"}
-              aria-label="Toggle winter decoration"
-            >
-              <Snowflake size={14} />
-            </button>
-          )}
           {updateInfo?.update_available && updateInfo?.latest_version && (
             <button
               type="button"
@@ -81,14 +75,16 @@ export default function TopNav({
             </button>
           )}
           {backendError ? (
-            <span className="badge danger">
-              <span className="dot offline" />
-              API Offline
+            <span className="nav-online-indicator offline">
+              <span className="nav-online-dot" />
+              API offline
             </span>
           ) : (
-            <span className={`badge ${online ? "blue" : "danger"}`}>
-              <span className={`dot ${online ? "online" : "offline"}`} />
-              {online ? `Online${latencyMs != null ? ` · ${latencyMs}ms` : ""}` : "Offline"}
+            <span className={`nav-online-indicator ${online ? "" : "offline"}`}>
+              <span className="nav-online-dot" />
+              {online
+                ? `Online${latencyMs != null ? `, ${latencyMs} ms` : ""}`
+                : "Offline"}
             </span>
           )}
         </div>

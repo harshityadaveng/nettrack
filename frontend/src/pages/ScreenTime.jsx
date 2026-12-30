@@ -1,405 +1,258 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Activity,
-  ArrowUpDown,
-  Clock,
-  Download,
-  Info,
-  Monitor,
-  PauseCircle,
-  Search,
-  ShieldAlert,
-  Sparkles,
-} from "lucide-react";
-import ScreenTimeChart from "../charts/ScreenTimeChart.jsx";
-import StatCard from "../components/StatCard.jsx";
-import ProgressBar from "../components/ProgressBar.jsx";
+  Bar,
+  BarChart,
+  Cell,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import { api } from "../services/api.js";
 import { usePolling } from "../hooks/usePolling.js";
-import { formatDuration, formatTimestamp } from "../utils/format.js";
 
-function splitHeroDuration(seconds) {
+const APP_BAR_COLORS = ["#608efb", "#3fe0a8", "#ffc861", "#a78bfa", "#f47292", "#a3b1cc"];
+
+function formatHoursMinutes(seconds) {
   const s = Math.max(0, Math.floor(Number(seconds) || 0));
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
-  if (h > 0) return { value: `${h}h ${m}m`, unit: "active" };
-  if (m > 0) return { value: `${m}m`, unit: `${s % 60}s active` };
-  return { value: `${s}s`, unit: "active" };
+  if (h > 0 && m > 0) return `${h}h ${m}m`;
+  if (h > 0) return `${h}h`;
+  return `${m}m`;
 }
 
-function stateBadge(status = {}) {
-  if (!status.enabled) return { label: "Disabled", cls: "warn" };
-  if (status.state === "active") return { label: "Tracking Active", cls: "blue" };
-  if (status.state === "idle") return { label: "Idle", cls: "" };
-  if (status.state === "locked") return { label: "Screen Locked", cls: "" };
-  if (status.state === "paused") return { label: "Paused", cls: "warn" };
-  if (status.state === "unavailable") return { label: "Windows Only", cls: "warn" };
-  return { label: "Initializing", cls: "" };
+function formatPct(value) {
+  const num = Number(value) || 0;
+  return `${Number.isInteger(num) ? num : num.toFixed(1).replace(/\.0$/, "")}%`;
+}
+
+function WeekTooltip({ active, payload }) {
+  if (!active || !payload?.length) return null;
+  const row = payload[0].payload;
+  return (
+    <div className="chart-tooltip">
+      <div className="chart-tooltip-label">{row.fullDay}</div>
+      <div className="chart-tooltip-row">
+        <span>Active</span>
+        <span style={{ color: "var(--text-main)", fontWeight: 600 }}>
+          {formatHoursMinutes(row.active_seconds)}
+        </span>
+      </div>
+      <div className="chart-tooltip-row">
+        <span>Idle / locked</span>
+        <span>{formatHoursMinutes(row.idle_seconds)}</span>
+      </div>
+    </div>
+  );
 }
 
 export default function ScreenTime({ settings }) {
-  const [range, setRange] = useState("today");
-  const [query, setQuery] = useState("");
-  const [sortBy, setSortBy] = useState("active_seconds");
-  const [sortDir, setSortDir] = useState("desc");
-  const [payload, setPayload] = useState(null);
+  const [todayData, setTodayData] = useState(null);
+  const [weekData, setWeekData] = useState(null);
   const [error, setError] = useState("");
 
   const loadSummary = useCallback(async () => {
     try {
       setError("");
-      const res = await api.screenTimeSummary(range);
-      setPayload(res);
+      const [todayRes, weekRes] = await Promise.all([
+        api.screenTimeSummary("today"),
+        api.screenTimeSummary("7d"),
+      ]);
+      setTodayData(todayRes);
+      setWeekData(weekRes);
     } catch (err) {
       setError(err.message);
     }
-  }, [range]);
+  }, []);
 
-  usePolling(loadSummary, 3000, true);
+  // Fetch immediately on mount and keep refreshed every 5s
+  useEffect(() => {
+    loadSummary();
+  }, [loadSummary]);
 
-  const status = payload?.status || {};
-  const totals = payload?.totals || {
+  usePolling(loadSummary, 5000, true);
+
+  const status = todayData?.status || {};
+  const todayTotals = todayData?.totals || {
     active_seconds: 0,
     idle_seconds: 0,
-    total_seconds: 0,
-    sessions: 0,
-    active_days: 0,
-    daily_avg_seconds: 0,
-    daily_goal_seconds: 0,
-    daily_goal_hours: 0,
-    goal_pct: 0,
+    daily_goal_hours: Number(settings?.screen_time_daily_goal_hours || 0),
+    daily_goal_seconds: Math.round(Number(settings?.screen_time_daily_goal_hours || 0) * 3600),
   };
-  const apps = payload?.apps || [];
-  const topApp = payload?.top_app || null;
-  const chartData = range === "today" ? payload?.hourly || [] : payload?.daily || [];
-  const badge = stateBadge(status);
-  const hero = splitHeroDuration(totals.active_seconds);
-  const isHealthy = Boolean(status.available && status.enabled);
+  const weekTotals = weekData?.totals || { daily_avg_seconds: 0 };
 
-  const filteredApps = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const list = apps.filter(
-      (a) =>
-        !q ||
-        (a.app_name || "").toLowerCase().includes(q) ||
-        (a.process_name || "").toLowerCase().includes(q)
-    );
-    const dir = sortDir === "asc" ? 1 : -1;
-    return [...list].sort((a, b) => {
-      if (sortBy === "app_name") return (a.app_name || "").localeCompare(b.app_name || "") * dir;
-      if (sortBy === "sessions") return ((a.sessions || 0) - (b.sessions || 0)) * dir;
-      if (sortBy === "share_pct") return ((a.share_pct || 0) - (b.share_pct || 0)) * dir;
-      return ((a.active_seconds || 0) - (b.active_seconds || 0)) * dir;
-    });
-  }, [apps, query, sortBy, sortDir]);
+  const goalHours = Number(todayTotals.daily_goal_hours || settings?.screen_time_daily_goal_hours || 0);
+  const goalSeconds = Number(todayTotals.daily_goal_seconds || Math.round(goalHours * 3600));
+  const todayActive = Number(todayTotals.active_seconds || 0);
+  const todayIdle = Number(todayTotals.idle_seconds || 0);
 
-  const toggleSort = (field) => {
-    if (sortBy === field) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
-    else {
-      setSortBy(field);
-      setSortDir(field === "app_name" ? "asc" : "desc");
+  const remainingSeconds = goalSeconds > 0 ? Math.max(0, goalSeconds - todayActive) : 0;
+  const overSeconds = goalSeconds > 0 && todayActive > goalSeconds ? todayActive - goalSeconds : 0;
+
+  const subtitle = useMemo(() => {
+    if (goalSeconds <= 0) {
+      return "Set a daily goal in Settings → Screen time to track progress.";
     }
-  };
+    if (overSeconds > 0) {
+      return `${formatHoursMinutes(overSeconds)} over your ${goalHours}h goal.`;
+    }
+    return `${formatHoursMinutes(remainingSeconds)} left before your ${goalHours}h goal.`;
+  }, [goalSeconds, goalHours, overSeconds, remainingSeconds]);
 
-  const rangeLabel = range === "today" ? "today" : range === "7d" ? "last 7 days" : "last 30 days";
-  const csvDays = range === "7d" ? 7 : range === "30d" ? 30 : 1;
+  const weekBars = useMemo(() => {
+    return (weekData?.daily || []).map((d) => {
+      const parsed = new Date(`${d.key}T12:00:00`);
+      const fullDay = Number.isNaN(parsed.getTime())
+        ? d.label
+        : parsed.toLocaleDateString("en-US", { weekday: "long" });
+      const activeSec = Number(d.active_seconds || 0);
+      return {
+        label: d.label,
+        fullDay,
+        active_seconds: activeSec,
+        idle_seconds: Number(d.idle_seconds || 0),
+        hours: Number((activeSec / 3600).toFixed(2)),
+        overGoal: goalSeconds > 0 && activeSec > goalSeconds,
+      };
+    });
+  }, [weekData, goalSeconds]);
+
+  const longestDayName = useMemo(() => {
+    if (weekBars.length === 0) return "—";
+    let best = weekBars[0];
+    for (const row of weekBars) {
+      if (row.active_seconds > best.active_seconds) best = row;
+    }
+    return best.active_seconds > 0 ? best.fullDay : "—";
+  }, [weekBars]);
+
+  // Top 5 apps + "Others" matching 02_screentime.png
+  const appBreakdown = useMemo(() => {
+    const apps = todayData?.apps || [];
+    if (apps.length === 0) return [];
+    const total = apps.reduce((sum, a) => sum + Number(a.active_seconds || 0), 0) || 1;
+    const top = apps.slice(0, 5).map((a, idx) => ({
+      key: a.process_name,
+      name: a.app_name || a.process_name,
+      seconds: Number(a.active_seconds || 0),
+      pct: Math.round(((Number(a.active_seconds || 0) / total) * 100) * 10) / 10,
+      color: APP_BAR_COLORS[idx % 5],
+    }));
+    const rest = apps.slice(5);
+    if (rest.length > 0) {
+      const restSeconds = rest.reduce((sum, a) => sum + Number(a.active_seconds || 0), 0);
+      top.push({
+        key: "__others__",
+        name: "Others",
+        seconds: restSeconds,
+        pct: Math.round(((restSeconds / total) * 100) * 10) / 10,
+        color: APP_BAR_COLORS[5],
+      });
+    }
+    return top;
+  }, [todayData]);
 
   return (
     <>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Screen Time</h1>
-          <p className="page-subtitle">
-            Full laptop active time and per-application usage — stored locally without window titles or URLs
+      <header className="rd-header">
+        <h1 className="rd-title">{formatHoursMinutes(todayActive)} active today</h1>
+        <p className="rd-subtitle">{subtitle}</p>
+        {status.available === false && (
+          <p className="rd-note-inline">
+            Native Windows foreground tracking is unavailable on this host — showing stored history only.
           </p>
-        </div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <div className="segmented" role="group" aria-label="Screen time range">
-            {[
-              { id: "today", label: "Today" },
-              { id: "7d", label: "7 Days" },
-              { id: "30d", label: "30 Days" },
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`seg-btn ${range === item.id ? "active" : ""}`}
-                onClick={() => setRange(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-          <a className="btn" href={api.exportCsvUrl("screentime", csvDays)} download>
-            <Download size={14} /> Export CSV
-          </a>
-        </div>
-      </div>
+        )}
+      </header>
 
       {error && <div className="notice-banner danger">{error}</div>}
 
-      {/* Honest tracking status & privacy notice */}
-      <div className={`notice-banner ${isHealthy ? "" : "warn"}`}>
-        <div className="notice-body">
-          {isHealthy ? (
-            <Info size={16} style={{ marginTop: 2, flexShrink: 0 }} />
-          ) : (
-            <ShieldAlert size={16} style={{ marginTop: 2, flexShrink: 0 }} />
-          )}
-          <div>
-            <div className="notice-text" style={{ fontWeight: 600 }}>
-              {!status.enabled
-                ? "Screen time tracking is paused in Settings"
-                : status.available
-                  ? "Privacy-first foreground screen time active"
-                  : "Native Windows tracking unavailable on this system"}
-            </div>
-            <div className="notice-sub">
-              {status.message || "Checking foreground tracking status…"}
-            </div>
-          </div>
-        </div>
-        <span className={`badge ${badge.cls}`}>{badge.label}</span>
-      </div>
-
-      {/* Hero summary */}
-      <div className="hero-grid">
-        <section className="hero-card">
-          <div className="hero-top">
+      <section className="rd-split-st">
+        {/* Left card: This week chart + 3 nested tiles */}
+        <div className="card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
+          <div className="card-head" style={{ marginBottom: 18 }}>
             <div>
-              <p className="hero-label">Total laptop screen time ({rangeLabel})</p>
-              <div className="hero-number-row">
-                <span className="hero-number">{hero.value}</span>
-                <span className="hero-unit">{hero.unit}</span>
-              </div>
-              <p className="page-subtitle" style={{ marginTop: 6 }}>
-                {totals.active_days > 0
-                  ? `${totals.sessions} app session switch(es) across ${totals.active_days} active day(s)`
-                  : "No active screen time recorded for this period yet"}
+              <h2 className="card-title">This week</h2>
+              <p className="card-sub">
+                {goalHours > 0
+                  ? `Active hours per day. Orange is over your ${goalHours}h goal.`
+                  : "Active hours per day."}
               </p>
             </div>
+          </div>
 
-            <div className="split-group">
-              <div className="split-stat">
-                <span className="dot dl" />
-                <div>
-                  <div className="split-label">Active</div>
-                  <div className="split-val">{formatDuration(totals.active_seconds)}</div>
-                </div>
-              </div>
-              <div className="split-stat">
-                <span className="dot" style={{ background: "#4C5568" }} />
-                <div>
-                  <div className="split-label">Idle / Locked</div>
-                  <div className="split-val">{formatDuration(totals.idle_seconds)}</div>
-                </div>
-              </div>
+          <div style={{ width: "100%", height: 245 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={weekBars} margin={{ top: 6, right: 6, left: 6, bottom: 0 }} barCategoryGap="16%">
+                <XAxis
+                  dataKey="label"
+                  axisLine={false}
+                  tickLine={false}
+                  tick={{ fill: "#8b97b3", fontSize: 13 }}
+                  dy={8}
+                />
+                <YAxis hide />
+                <Tooltip content={<WeekTooltip />} cursor={{ fill: "rgba(255,255,255,0.035)", radius: 8 }} />
+                <Bar dataKey="hours" radius={[8, 8, 6, 6]} maxBarSize={82} isAnimationActive={false}>
+                  {weekBars.map((entry) => (
+                    <Cell
+                      key={entry.label}
+                      fill={entry.overGoal ? "#ffc861" : "#608efb"}
+                    />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="rd-subtile-grid">
+            <div className="rd-subtile">
+              <span className="rd-subtile-label">Daily average</span>
+              <span className="rd-subtile-val">{formatHoursMinutes(weekTotals.daily_avg_seconds || 0)}</span>
             </div>
-          </div>
-
-          <ProgressBar
-            label={
-              totals.daily_goal_seconds > 0
-                ? `${totals.goal_pct.toFixed(1)}% of ${Number(totals.daily_goal_hours || 0).toFixed(1).replace(/\.0$/, "")}h daily goal${range !== "today" ? " (today)" : ""}`
-                : "No daily screen time goal set (configure in Settings → Screen Time)"
-            }
-            rightLabel={
-              totals.daily_goal_seconds > 0
-                ? totals.goal_pct >= 100
-                  ? "Goal reached"
-                  : `${formatDuration(Math.max(0, totals.daily_goal_seconds - (range === "today" ? totals.active_seconds : 0)))} left`
-                : `Total tracked: ${formatDuration(totals.total_seconds)}`
-            }
-            percent={totals.daily_goal_seconds > 0 ? Math.min(100, totals.goal_pct) : 0}
-            warningPct={settings?.warning_pct ?? 80}
-          />
-        </section>
-
-        <section className="card" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 14 }}>
-          <div>
-            <div className="card-head" style={{ marginBottom: 10 }}>
-              <div>
-                <h2 className="card-title">Live foreground state</h2>
-                <p className="card-sub">Current window process (titles never read)</p>
-              </div>
-              <Monitor size={16} className="stat-icon" />
+            <div className="rd-subtile">
+              <span className="rd-subtile-label">Longest day</span>
+              <span className="rd-subtile-val">{longestDayName}</span>
             </div>
-
-            <div className="adapter-kv">
-              <span className="kv-label">Status</span>
-              <span className="kv-val" style={{ textTransform: "capitalize" }}>{status.state || "—"}</span>
-              <span className="kv-label">Active App</span>
-              <span className="kv-val">{status.active_app || "—"}</span>
-              <span className="kv-label">Process</span>
-              <span className="kv-val mono">{status.active_process || "—"}</span>
-              <span className="kv-label">Idle Cutoff</span>
-              <span className="kv-val">{Math.round((status.idle_threshold_seconds || 180) / 60)} min</span>
+            <div className="rd-subtile">
+              <span className="rd-subtile-label">Idle or locked today</span>
+              <span className="rd-subtile-val">{formatHoursMinutes(todayIdle)}</span>
             </div>
-          </div>
-
-          <div className="text-muted" style={{ fontSize: 12 }}>
-            Idle timer: {formatDuration(status.idle_seconds || 0)} since last keyboard/mouse input
-          </div>
-        </section>
-      </div>
-
-      {/* KPI Row */}
-      <div className="kpi-grid">
-        <StatCard
-          label="Active app now"
-          value={status.active_app || (status.state === "idle" ? "Idle" : status.state === "locked" ? "Locked" : "—")}
-          sub={status.active_process || (status.available ? "No focused app" : "Windows only")}
-          icon={Activity}
-        />
-        <StatCard
-          label="Idle / Locked"
-          value={formatDuration(totals.idle_seconds)}
-          sub={`Auto-idle after ${Math.round((status.idle_threshold_seconds || 180) / 60)} min`}
-          icon={PauseCircle}
-        />
-        <StatCard
-          label="Most used app"
-          value={topApp ? topApp.app_name : "—"}
-          sub={topApp ? `${formatDuration(topApp.active_seconds)} (${topApp.share_pct}%)` : "No apps recorded yet"}
-          icon={Sparkles}
-        />
-        <StatCard
-          label="Daily average"
-          value={formatDuration(totals.daily_avg_seconds)}
-          sub={range === "today" ? `${totals.sessions} switches today` : `Across ${totals.active_days || 0} active day(s)`}
-          icon={Clock}
-        />
-      </div>
-
-      {/* Chart */}
-      <section className="card">
-        <div className="card-head">
-          <div>
-            <h2 className="card-title">
-              {range === "today" ? "Hourly screen time (Today)" : `Daily screen time (${rangeLabel})`}
-            </h2>
-            <p className="card-sub">
-              Active foreground time vs idle/locked duration stored locally in SQLite
-            </p>
-          </div>
-          <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 12.5 }}>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#4169E1", display: "inline-block" }} />
-              <span className="text-muted">Active</span>
-            </span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#384152", display: "inline-block" }} />
-              <span className="text-muted">Idle / Locked</span>
-            </span>
-          </div>
-        </div>
-        <ScreenTimeChart data={chartData} />
-      </section>
-
-      {/* Search + App-wise Table */}
-      <section className="card">
-        <div className="card-head" style={{ flexWrap: "wrap", gap: 12 }}>
-          <div>
-            <h2 className="card-title">App-wise screen time</h2>
-            <p className="card-sub">Foreground usage breakdown for {rangeLabel}</p>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-            <div className="search-wrap" style={{ minWidth: 220 }}>
-              <Search size={15} className="search-icon" />
-              <input
-                type="search"
-                className="input search-input"
-                placeholder="Search app or process…"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                aria-label="Search screen time apps"
-              />
-            </div>
-            <span className="text-muted" style={{ fontSize: 12.5 }}>
-              {filteredApps.length} app(s)
-            </span>
           </div>
         </div>
 
-        {filteredApps.length === 0 ? (
-          <div className="empty-state">
-            {apps.length === 0
-              ? status.available
-                ? "No app screen time recorded yet. Keep working in your apps and data will appear within seconds."
-                : "No stored screen time history yet. Run NetTrack on Windows to automatically track laptop and app-wise screen time."
-              : `No applications match “${query}”.`}
+        {/* Right card: Where today went */}
+        <div className="card">
+          <div className="card-head" style={{ marginBottom: 14 }}>
+            <h2 className="card-title">Where today went</h2>
           </div>
-        ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>
-                    <button type="button" className="sort-header" onClick={() => toggleSort("app_name")}>
-                      Application <ArrowUpDown size={12} />
-                    </button>
-                  </th>
-                  <th>Process</th>
-                  <th className="num">
-                    <button type="button" className="sort-header" onClick={() => toggleSort("active_seconds")}>
-                      Time Used <ArrowUpDown size={12} />
-                    </button>
-                  </th>
-                  <th style={{ minWidth: 160 }}>
-                    <button type="button" className="sort-header" onClick={() => toggleSort("share_pct")}>
-                      Share <ArrowUpDown size={12} />
-                    </button>
-                  </th>
-                  <th className="num">
-                    <button type="button" className="sort-header" onClick={() => toggleSort("sessions")}>
-                      Sessions <ArrowUpDown size={12} />
-                    </button>
-                  </th>
-                  <th className="num">Last Seen</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredApps.map((app) => (
-                  <tr key={app.process_name}>
-                    <td style={{ fontWeight: 550 }}>{app.app_name}</td>
-                    <td className="mono text-muted" style={{ fontSize: 12 }}>{app.process_name}</td>
-                    <td className="num mono" style={{ fontWeight: 600 }}>{formatDuration(app.active_seconds)}</td>
-                    <td>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        <div
-                          style={{
-                            flex: 1,
-                            height: 6,
-                            borderRadius: 999,
-                            background: "rgba(255,255,255,0.06)",
-                            overflow: "hidden",
-                            minWidth: 64,
-                          }}
-                        >
-                          <div
-                            style={{
-                              width: `${Math.min(100, Math.max(app.share_pct > 0 ? 2 : 0, app.share_pct))}%`,
-                              height: "100%",
-                              borderRadius: 999,
-                              background: "#4169E1",
-                            }}
-                          />
-                        </div>
-                        <span className="mono text-muted" style={{ fontSize: 12, width: 46, textAlign: "right" }}>
-                          {Number(app.share_pct || 0).toFixed(1)}%
-                        </span>
-                      </div>
-                    </td>
-                    <td className="num mono text-muted">{app.sessions || 0}</td>
-                    <td className="num text-muted" style={{ fontSize: 12 }}>
-                      {app.last_seen ? formatTimestamp(app.last_seen) : "—"}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+
+          {appBreakdown.length === 0 ? (
+            <div className="empty-state">No foreground app usage recorded today yet.</div>
+          ) : (
+            <div className="rd-app-list">
+              {appBreakdown.map((app) => (
+                <div key={app.key} className="rd-app-row">
+                  <div className="rd-app-meta">
+                    <span className="rd-app-name">{app.name}</span>
+                    <span className="rd-app-stat">
+                      {formatHoursMinutes(app.seconds)}, {formatPct(app.pct)}
+                    </span>
+                  </div>
+                  <div className="rd-app-track">
+                    <div
+                      className="rd-app-fill"
+                      style={{
+                        width: `${Math.max(2, Math.min(100, app.pct))}%`,
+                        backgroundColor: app.color,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </section>
     </>
   );

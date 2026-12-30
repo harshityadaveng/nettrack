@@ -450,7 +450,7 @@ function createMainWindow(hash = "") {
     minHeight: 540,
     show: false,
     title: "NetTrack",
-    backgroundColor: "#101114",
+    backgroundColor: "#000000",
     icon: getAssetPath("NetTrack.ico"),
     autoHideMenuBar: true,
     webPreferences: {

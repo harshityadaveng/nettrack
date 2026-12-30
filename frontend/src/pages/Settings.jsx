@@ -1,108 +1,24 @@
 import React, { useEffect, useMemo, useState } from "react";
-import {
-  AppWindow,
-  Bell,
-  Check,
-  Clock,
-  Download,
-  ExternalLink,
-  FolderOpen,
-  Gauge,
-  Info,
-  Minimize2,
-  PanelBottom,
-  RefreshCw,
-  Search,
-  Settings as SettingsIcon,
-  ShieldCheck,
-  Trash2,
-  Wifi,
-  X,
-} from "lucide-react";
+import { Check, Download, ExternalLink, FolderOpen, Minimize2, Trash2 } from "lucide-react";
 import { api } from "../services/api.js";
 import { formatBytes } from "../utils/format.js";
 import UpdateCard from "../components/UpdateCard.jsx";
 import WidgetSettingsCard from "../components/WidgetSettingsCard.jsx";
 
-const SETTINGS_GROUPS = [
-  {
-    label: "Preferences",
-    items: [
-      {
-        id: "general",
-        label: "General",
-        icon: SettingsIcon,
-        keywords: "general units decimal binary gb gib billing cycle reset day polling interval startup launch windows tray data folder",
-      },
-      {
-        id: "widget",
-        label: "Floating Widget",
-        icon: PanelBottom,
-        keywords: "widget floating taskbar dock tray speed pill mode appearance theme apple glass clear midnight frosted light minimal dark custom transparency opacity blur radius border shadow size preset resize position lock always on top auto hide refresh interval",
-      },
-      {
-        id: "notifications",
-        label: "Notifications",
-        icon: Bell,
-        keywords: "notifications toast alerts warning threshold 50 75 90 100 recent alert log clear",
-      },
-    ],
-  },
-  {
-    label: "Monitoring",
-    items: [
-      {
-        id: "limits",
-        label: "Data Limits",
-        icon: Gauge,
-        keywords: "data limits cap daily monthly quota billing cycle allowance threshold milestones",
-      },
-      {
-        id: "adapters",
-        label: "Adapters",
-        icon: Wifi,
-        keywords: "adapters network wifi ethernet speed test cloudflare excluded interfaces",
-      },
-      {
-        id: "apps",
-        label: "App Tracking",
-        icon: AppWindow,
-        keywords: "applications per-app etw windows kernel network admin elevation tracking",
-      },
-      {
-        id: "screentime",
-        label: "Screen Time",
-        icon: Clock,
-        keywords: "screen time laptop active idle goal daily timeout foreground app hours reset export",
-      },
-    ],
-  },
-  {
-    label: "System",
-    items: [
-      {
-        id: "updates",
-        label: "Updates",
-        icon: RefreshCw,
-        keywords: "updates software hot update minor major rollback history check version",
-      },
-      {
-        id: "privacy",
-        label: "Data & Privacy",
-        icon: ShieldCheck,
-        keywords: "data privacy local sqlite database log export csv reset session history delete",
-      },
-      {
-        id: "about",
-        label: "About",
-        icon: Info,
-        keywords: "about version license mit github limitations nettrack",
-      },
-    ],
-  },
-];
+const WEEKLY_RECAP_KEY = "nettrack_weekly_recap_v1";
 
-const ALL_ITEMS = SETTINGS_GROUPS.flatMap((g) => g.items);
+const SETTINGS_ITEMS = [
+  { id: "general", label: "General" },
+  { id: "widget", label: "Floating widget" },
+  { id: "notifications", label: "Notifications" },
+  { id: "limits", label: "Data limits" },
+  { id: "adapters", label: "Adapters" },
+  { id: "apps", label: "App tracking" },
+  { id: "screentime", label: "Screen time" },
+  { id: "updates", label: "Updates" },
+  { id: "privacy", label: "Data and privacy" },
+  { id: "about", label: "About" },
+];
 
 const BACKEND_FIELDS_BY_TAB = {
   general: ["unit_mode", "billing_cycle_day", "poll_interval_ms"],
@@ -115,10 +31,10 @@ const BACKEND_FIELDS_BY_TAB = {
 
 function ToggleRow({ title, desc, checked, disabled, onChange }) {
   return (
-    <div className="toggle-row">
+    <div className="rd-settings-row">
       <div>
-        <div style={{ fontWeight: 550, fontSize: 13 }}>{title}</div>
-        {desc && <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{desc}</div>}
+        <div className="rd-settings-row-title">{title}</div>
+        {desc && <div className="rd-settings-row-desc">{desc}</div>}
       </div>
       <label
         className="toggle-switch"
@@ -165,19 +81,41 @@ function normalizeFormValue(key, val) {
   return val;
 }
 
-export default function Settings({ settings, onSettingsUpdated }) {
+export default function Settings({
+  settings,
+  onSettingsUpdated,
+  initialSection = "screentime",
+  onSectionChange,
+}) {
   const desktopBridge = typeof window !== "undefined" ? window.nettrackDesktop : null;
-  const [activeSection, setActiveSection] = useState("general");
-  const [query, setQuery] = useState("");
+  const [activeSection, setActiveSection] = useState(initialSection || "screentime");
   const [form, setForm] = useState(settings || {});
   const [alerts, setAlerts] = useState([]);
   const [health, setHealth] = useState(null);
   const [adapterInfo, setAdapterInfo] = useState(null);
   const [appMonitor, setAppMonitor] = useState(null);
   const [launchAtLogin, setLaunchAtLogin] = useState(false);
+  const [weeklyRecap, setWeeklyRecap] = useState(() => {
+    try {
+      return localStorage.getItem(WEEKLY_RECAP_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  });
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (initialSection && SETTINGS_ITEMS.some((i) => i.id === initialSection)) {
+      setActiveSection(initialSection);
+    }
+  }, [initialSection]);
+
+  const selectSection = (id) => {
+    setActiveSection(id);
+    onSectionChange?.(id);
+  };
 
   useEffect(() => {
     if (settings) setForm(settings);
@@ -247,29 +185,6 @@ export default function Settings({ settings, onSettingsUpdated }) {
     return fields.some((f) => dirtyFields.has(f));
   };
 
-  const filteredGroups = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return SETTINGS_GROUPS;
-    return SETTINGS_GROUPS.map((group) => ({
-      ...group,
-      items: group.items.filter(
-        (item) =>
-          item.label.toLowerCase().includes(q) ||
-          group.label.toLowerCase().includes(q) ||
-          item.keywords.includes(q)
-      ),
-    })).filter((group) => group.items.length > 0);
-  }, [query]);
-
-  // Auto-select first matching tab when search hides the active section
-  useEffect(() => {
-    if (!query.trim()) return;
-    const flat = filteredGroups.flatMap((g) => g.items);
-    if (flat.length > 0 && !flat.some((item) => item.id === activeSection)) {
-      setActiveSection(flat[0].id);
-    }
-  }, [query, filteredGroups, activeSection]);
-
   const handleSave = async () => {
     setSaving(true);
     setError("");
@@ -304,6 +219,15 @@ export default function Settings({ settings, onSettingsUpdated }) {
   const handleDiscard = () => {
     if (settings) setForm(settings);
     setError("");
+  };
+
+  const handleWeeklyRecapToggle = (next) => {
+    setWeeklyRecap(next);
+    try {
+      localStorage.setItem(WEEKLY_RECAP_KEY, next ? "1" : "0");
+    } catch {
+      // ignore storage errors
+    }
   };
 
   const handleLaunchToggle = async (next) => {
@@ -352,16 +276,16 @@ export default function Settings({ settings, onSettingsUpdated }) {
   const unitMode = form.unit_mode || "decimal";
   const appVersion = health?.version || "1.0.17";
   const excludedAdapters = settings?.excluded_adapters || [];
-  const activeMeta = ALL_ITEMS.find((i) => i.id === activeSection) || ALL_ITEMS[0];
+  const currentGoalValue = Number(form.screen_time_daily_goal_hours ?? 0);
+  const goalOptions = [0, 2, 4, 6, 8, 10, 12];
+  const hasCustomGoal = !goalOptions.includes(currentGoalValue);
 
   return (
     <>
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Settings</h1>
-          <p className="page-subtitle">
-            Manage preferences, floating widget, monitoring, updates, and local data from one place
-          </p>
+      <div className="page-header" style={{ alignItems: "flex-end" }}>
+        <div className="rd-header" style={{ marginTop: 8 }}>
+          <h1 className="rd-title">Make NetTrack work your way</h1>
+          <p className="rd-subtitle">Everything stays on this laptop.</p>
         </div>
         {savedMsg && (
           <span className="badge blue">
@@ -372,150 +296,95 @@ export default function Settings({ settings, onSettingsUpdated }) {
 
       {error && <div className="notice-banner danger">{error}</div>}
 
-      <div className="settings-shell">
-        {/* Left Grouped Sidebar (Reference Design) */}
-        <aside className="settings-sidebar" aria-label="Settings categories">
-          <div className="settings-search-wrap">
-            <Search size={14} className="settings-search-icon" />
-            <input
-              type="text"
-              className="settings-search-input"
-              placeholder="Search settings"
-              aria-label="Search settings"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            {query && (
+      <div className="rd-settings-shell">
+        {/* Clean flat sidebar matching 06_settings.png */}
+        <aside className="rd-settings-sidebar" aria-label="Settings sections">
+          {SETTINGS_ITEMS.map(({ id, label }) => {
+            const active = activeSection === id;
+            const dirty = isTabDirty(id);
+            return (
               <button
+                key={id}
                 type="button"
-                className="settings-search-clear"
-                aria-label="Clear search"
-                onClick={() => setQuery("")}
+                className={`rd-settings-item ${active ? "active" : ""}`}
+                aria-current={active ? "page" : undefined}
+                onClick={() => selectSection(id)}
               >
-                <X size={13} />
+                <span>{label}</span>
+                {dirty && (
+                  <span
+                    className="settings-nav-dot"
+                    title="Unsaved changes in this section"
+                    aria-label="Unsaved changes"
+                  />
+                )}
               </button>
-            )}
-          </div>
-
-          <nav className="settings-nav">
-            {filteredGroups.length === 0 ? (
-              <div className="settings-sidebar-empty">No matching settings for &ldquo;{query}&rdquo;</div>
-            ) : (
-              filteredGroups.map((group) => (
-                <div key={group.label} className="settings-group">
-                  <div className="settings-group-label">{group.label}</div>
-                  {group.items.map(({ id, label, icon: Icon }) => {
-                    const active = activeSection === id;
-                    const dirty = isTabDirty(id);
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        className={`settings-nav-item ${active ? "active" : ""}`}
-                        aria-current={active ? "page" : undefined}
-                        onClick={() => setActiveSection(id)}
-                      >
-                        <span className="settings-nav-item-main">
-                          <Icon size={15} />
-                          <span>{label}</span>
-                        </span>
-                        {dirty && (
-                          <span
-                            className="settings-nav-dot"
-                            title="Unsaved changes in this section"
-                            aria-label="Unsaved changes"
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              ))
-            )}
-          </nav>
-
-          <div className="settings-sidebar-footer">
-            <img
-              src="/favicon-64x64.png?v=2"
-              alt="NetTrack"
-              className="settings-footer-icon"
-            />
-            <div className="settings-footer-meta">
-              <div className="settings-footer-name">NetTrack</div>
-              <div className="settings-footer-sub">v{appVersion} · Local-only</div>
-            </div>
-          </div>
+            );
+          })}
         </aside>
 
-        {/* Right Active Settings Pane */}
+        {/* Right Active Settings Card */}
         <div className="settings-content">
           {activeSection === "general" && (
-            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-              <div className="card-head" style={{ marginBottom: 0 }}>
-                <div>
-                  <h2 className="card-title">{activeMeta.label}</h2>
-                  <p className="card-sub">Units, billing cycle timing, polling frequency, and desktop startup</p>
-                </div>
+            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <h2 className="card-title" style={{ marginBottom: 8 }}>General</h2>
+
+              <div className="rd-settings-row">
+                <span className="rd-settings-row-label">Display units</span>
+                <select
+                  className="rd-inline-select"
+                  value={form.unit_mode ?? "decimal"}
+                  onChange={(e) => update("unit_mode", e.target.value)}
+                >
+                  <option value="decimal">Decimal (GB)</option>
+                  <option value="binary">Binary (GiB)</option>
+                </select>
               </div>
 
-              <div className="form-grid">
-                <label className="field">
-                  <span className="field-label">Display units</span>
-                  <select
-                    className="select"
-                    value={form.unit_mode ?? "decimal"}
-                    onChange={(e) => update("unit_mode", e.target.value)}
-                  >
-                    <option value="decimal">Decimal — KB, MB, GB (1000-based, ISP standard)</option>
-                    <option value="binary">Binary — KiB, MiB, GiB (1024-based, OS standard)</option>
-                  </select>
-                  <span className="field-hint">Applies across charts, cards, and limits.</span>
-                </label>
-
-                <label className="field">
-                  <span className="field-label">Polling interval (ms)</span>
+              <div className="rd-settings-row">
+                <span className="rd-settings-row-label">Polling interval</span>
+                <div className="rd-inline-input-wrap">
                   <input
                     type="number"
                     min="500"
                     max="10000"
                     step="250"
-                    className="input"
+                    className="rd-inline-number"
                     value={form.poll_interval_ms ?? 1000}
                     onChange={(e) => update("poll_interval_ms", e.target.value)}
                   />
-                  <span className="field-hint">Recommended: 1000 ms (1 second).</span>
-                </label>
+                  <span className="text-muted">ms</span>
+                </div>
+              </div>
 
-                <label className="field">
-                  <span className="field-label">Billing cycle reset day</span>
+              <div className="rd-settings-row">
+                <span className="rd-settings-row-label">Billing cycle reset day</span>
+                <div className="rd-inline-input-wrap">
                   <input
                     type="number"
                     min="1"
                     max="28"
-                    className="input"
+                    className="rd-inline-number"
                     value={form.billing_cycle_day ?? 1}
                     onChange={(e) => update("billing_cycle_day", e.target.value)}
                   />
-                  <span className="field-hint">Day of month (1–28) when monthly totals reset.</span>
-                </label>
+                </div>
               </div>
 
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                <ToggleRow
-                  title="Launch with Windows"
-                  desc={
-                    desktopBridge?.setLaunchWithWindows
-                      ? "Start NetTrack automatically in the system tray at sign-in"
-                      : "Available in the NetTrack Windows desktop app"
-                  }
-                  checked={launchAtLogin}
-                  disabled={!desktopBridge?.setLaunchWithWindows}
-                  onChange={handleLaunchToggle}
-                />
-              </div>
+              <ToggleRow
+                title="Launch with Windows"
+                desc={
+                  desktopBridge?.setLaunchWithWindows
+                    ? "Start NetTrack automatically in the system tray at sign-in"
+                    : "Available in the NetTrack Windows desktop app"
+                }
+                checked={launchAtLogin}
+                disabled={!desktopBridge?.setLaunchWithWindows}
+                onChange={handleLaunchToggle}
+              />
 
               {desktopBridge && (
-                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", paddingTop: 4 }}>
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", paddingTop: 14 }}>
                   {desktopBridge.openDataFolder && (
                     <button type="button" className="btn" onClick={() => desktopBridge.openDataFolder()}>
                       <FolderOpen size={14} /> Open data folder
@@ -532,340 +401,253 @@ export default function Settings({ settings, onSettingsUpdated }) {
           )}
 
           {activeSection === "widget" && (
-            <WidgetSettingsCard
-              onError={setError}
-              onNotice={showNotice}
-            />
+            <WidgetSettingsCard onError={setError} onNotice={showNotice} />
           )}
 
           {activeSection === "notifications" && (
-            <>
-              <section className="card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-                <div className="card-head" style={{ marginBottom: 0 }}>
-                  <div>
-                    <h2 className="card-title">Notifications &amp; Alert Thresholds</h2>
-                    <p className="card-sub">
-                      Alerts trigger automatically at 50%, 75%, 90%, and 100%. Traffic is never blocked.
-                    </p>
+            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <h2 className="card-title" style={{ marginBottom: 8 }}>Notifications</h2>
+
+              <ToggleRow
+                title="Windows toast notifications"
+                desc="Alert at 50%, 75%, 90%, and 100%. Traffic is never blocked."
+                checked={Boolean(form.notifications_enabled)}
+                onChange={(v) => update("notifications_enabled", v)}
+              />
+
+              <div className="rd-settings-row">
+                <span className="rd-settings-row-label">Visual warning threshold</span>
+                <div className="rd-inline-input-wrap">
+                  <input
+                    type="number"
+                    min="10"
+                    max="100"
+                    step="5"
+                    className="rd-inline-number"
+                    value={form.warning_pct ?? 80}
+                    onChange={(e) => update("warning_pct", e.target.value)}
+                  />
+                  <span className="text-muted">%</span>
+                </div>
+              </div>
+
+              {alerts.length > 0 && (
+                <div style={{ marginTop: 16 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                    <span className="card-sub">Recent alerts ({alerts.length})</span>
+                    <button type="button" className="btn" onClick={() => handleReset("alerts")}>
+                      <Trash2 size={14} /> Clear log
+                    </button>
                   </div>
-                </div>
-
-                <ToggleRow
-                  title="Windows toast notifications"
-                  desc="Show desktop notifications when daily or monthly limits hit milestones"
-                  checked={Boolean(form.notifications_enabled)}
-                  onChange={(v) => update("notifications_enabled", v)}
-                />
-
-                <div className="form-grid">
-                  <label className="field">
-                    <span className="field-label">Visual warning threshold (%)</span>
-                    <input
-                      type="number"
-                      min="10"
-                      max="100"
-                      step="5"
-                      className="input"
-                      value={form.warning_pct ?? 80}
-                      onChange={(e) => update("warning_pct", e.target.value)}
-                    />
-                    <span className="field-hint">Turns progress bars amber once reached.</span>
-                  </label>
-                </div>
-
-                <div className="settings-milestone-grid">
-                  {[
-                    { pct: "50%", label: "Halfway notice" },
-                    { pct: "75%", label: "Heads-up alert" },
-                    { pct: "90%", label: "High usage" },
-                    { pct: "100%", label: "Limit reached" },
-                  ].map((m) => (
-                    <div key={m.pct} className="settings-milestone-tile">
-                      <div className="settings-milestone-pct mono">{m.pct}</div>
-                      <div className="settings-milestone-label">{m.label}</div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              <section className="card">
-                <div className="card-head">
-                  <div>
-                    <h2 className="card-title">Recent alerts</h2>
-                    <p className="card-sub">Milestone notifications saved locally in SQLite</p>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={alerts.length === 0}
-                    onClick={() => handleReset("alerts")}
-                  >
-                    <Trash2 size={14} /> Clear alert log
-                  </button>
-                </div>
-                {alerts.length === 0 ? (
-                  <div className="empty-state">No threshold alerts triggered yet.</div>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                    {alerts.slice(0, 10).map((a) => (
-                      <div key={a.id} className="card-subtle" style={{ fontSize: 12.5 }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    {alerts.slice(0, 6).map((a) => (
+                      <div key={a.id} className="card-subtle" style={{ fontSize: 13 }}>
                         <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                           <span style={{ fontWeight: 600 }}>
                             {a.period_type.toUpperCase()} {a.threshold_pct}%
                           </span>
-                          <span className="mono text-muted">{formatBytes(a.used_bytes, unitMode)}</span>
+                          <span className="text-muted">{formatBytes(a.used_bytes, unitMode)}</span>
                         </div>
                         <div className="text-muted" style={{ marginTop: 4 }}>{a.message}</div>
                       </div>
                     ))}
                   </div>
-                )}
-              </section>
-            </>
+                </div>
+              )}
+            </section>
           )}
 
           {activeSection === "limits" && (
-            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-              <div className="card-head" style={{ marginBottom: 0 }}>
-                <div>
-                  <h2 className="card-title">Data Limits</h2>
-                  <p className="card-sub">
-                    Configure daily and monthly allowances in {unitMode === "binary" ? "GiB" : "GB"}. Set 0 for unlimited.
-                  </p>
-                </div>
-              </div>
+            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <h2 className="card-title" style={{ marginBottom: 8 }}>Data limits</h2>
 
-              <div className="form-grid">
-                <label className="field">
-                  <span className="field-label">Daily limit ({unitMode === "binary" ? "GiB" : "GB"})</span>
+              <div className="rd-settings-row">
+                <div>
+                  <div className="rd-settings-row-title">Daily limit</div>
+                  <div className="rd-settings-row-desc">Set 0 for unlimited daily tracking.</div>
+                </div>
+                <div className="rd-inline-input-wrap">
                   <input
                     type="number"
                     step="0.5"
                     min="0"
-                    className="input"
+                    className="rd-inline-number"
                     value={form.daily_limit_gb ?? 5}
                     onChange={(e) => update("daily_limit_gb", e.target.value)}
                   />
-                  <span className="field-hint">Set 0 to disable daily cap alerts.</span>
-                </label>
+                  <span className="text-muted">{unitMode === "binary" ? "GiB" : "GB"}</span>
+                </div>
+              </div>
 
-                <label className="field">
-                  <span className="field-label">Monthly limit ({unitMode === "binary" ? "GiB" : "GB"})</span>
+              <div className="rd-settings-row">
+                <div>
+                  <div className="rd-settings-row-title">Monthly limit</div>
+                  <div className="rd-settings-row-desc">Set 0 for unlimited billing cycle tracking.</div>
+                </div>
+                <div className="rd-inline-input-wrap">
                   <input
                     type="number"
                     step="1"
                     min="0"
-                    className="input"
+                    className="rd-inline-number"
                     value={form.monthly_limit_gb ?? 150}
                     onChange={(e) => update("monthly_limit_gb", e.target.value)}
                   />
-                  <span className="field-hint">Set 0 for unlimited billing cycle tracking.</span>
-                </label>
-
-                <label className="field">
-                  <span className="field-label">Billing cycle reset day</span>
-                  <input
-                    type="number"
-                    min="1"
-                    max="28"
-                    className="input"
-                    value={form.billing_cycle_day ?? 1}
-                    onChange={(e) => update("billing_cycle_day", e.target.value)}
-                  />
-                  <span className="field-hint">Matches your ISP plan renewal date (1–28).</span>
-                </label>
+                  <span className="text-muted">{unitMode === "binary" ? "GiB" : "GB"}</span>
+                </div>
               </div>
 
-              <div className="notice-banner" style={{ fontSize: 12.5 }}>
-                NetTrack only monitors usage and sends alerts at 50%, 75%, 90%, and 100%—it never disconnects or blocks your internet.
+              <div className="rd-settings-row">
+                <div>
+                  <div className="rd-settings-row-title">Billing cycle reset day</div>
+                  <div className="rd-settings-row-desc">Matches your ISP plan renewal date (1–28).</div>
+                </div>
+                <input
+                  type="number"
+                  min="1"
+                  max="28"
+                  className="rd-inline-number"
+                  value={form.billing_cycle_day ?? 1}
+                  onChange={(e) => update("billing_cycle_day", e.target.value)}
+                />
               </div>
             </section>
           )}
 
           {activeSection === "adapters" && (
-            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-              <div className="card-head" style={{ marginBottom: 0 }}>
-                <div>
-                  <h2 className="card-title">Adapters &amp; Network</h2>
-                  <p className="card-sub">
-                    Choose which physical network interfaces contribute to your totals
-                  </p>
+            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <h2 className="card-title" style={{ marginBottom: 8 }}>Adapters</h2>
+
+              <ToggleRow
+                title="Monitor Wi-Fi adapters"
+                desc="Include physical 802.11 wireless interfaces"
+                checked={Boolean(form.include_wifi)}
+                onChange={(v) => update("include_wifi", v)}
+              />
+              <ToggleRow
+                title="Monitor Ethernet adapters"
+                desc="Include physical wired LAN interfaces"
+                checked={Boolean(form.include_ethernet)}
+                onChange={(v) => update("include_ethernet", v)}
+              />
+              <ToggleRow
+                title="Allow optional speed test"
+                desc="External Cloudflare probe (~14 MB) runs only when manually triggered"
+                checked={Boolean(form.speedtest_enabled)}
+                onChange={(v) => update("speedtest_enabled", v)}
+              />
+
+              {excludedAdapters.length > 0 && (
+                <div style={{ marginTop: 12 }}>
+                  <div className="card-sub" style={{ marginBottom: 8 }}>Manually excluded adapters</div>
+                  {excludedAdapters.map((name) => (
+                    <div key={name} className="rd-settings-row">
+                      <span className="mono">{name}</span>
+                      <button type="button" className="btn" onClick={() => handleRestoreAdapter(name)}>
+                        Re-enable
+                      </button>
+                    </div>
+                  ))}
                 </div>
-              </div>
-
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                <ToggleRow
-                  title="Monitor Wi-Fi adapters"
-                  desc="Include physical 802.11 wireless interfaces"
-                  checked={Boolean(form.include_wifi)}
-                  onChange={(v) => update("include_wifi", v)}
-                />
-                <ToggleRow
-                  title="Monitor Ethernet adapters"
-                  desc="Include physical wired LAN interfaces"
-                  checked={Boolean(form.include_ethernet)}
-                  onChange={(v) => update("include_ethernet", v)}
-                />
-                <ToggleRow
-                  title="Allow optional speed test"
-                  desc="External Cloudflare probe (~14 MB) runs only when you manually click Start"
-                  checked={Boolean(form.speedtest_enabled)}
-                  onChange={(v) => update("speedtest_enabled", v)}
-                />
-              </div>
-
-              <div className="card-subtle" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>Manually excluded adapters</div>
-                {excludedAdapters.length === 0 ? (
-                  <div className="text-muted" style={{ fontSize: 12.5 }}>
-                    No physical adapters are excluded. Virtual/loopback adapters are filtered automatically to prevent double-counting.
-                  </div>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    {excludedAdapters.map((name) => (
-                      <div
-                        key={name}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: 10,
-                          fontSize: 12.5,
-                        }}
-                      >
-                        <span className="mono">{name}</span>
-                        <button type="button" className="btn" onClick={() => handleRestoreAdapter(name)}>
-                          Re-enable
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              )}
 
               {adapterInfo?.adapters && (
-                <div className="text-muted" style={{ fontSize: 12 }}>
-                  Detected {adapterInfo.adapters.filter((a) => !a.is_virtual).length} physical interface(s) and{" "}
-                  {adapterInfo.adapters.filter((a) => a.is_virtual).length} virtual/loopback interface(s). Manage per-adapter toggles on the Network tab.
-                </div>
+                <p className="rd-note-inline" style={{ marginTop: 12 }}>
+                  Detected {adapterInfo.adapters.filter((a) => !a.is_virtual).length} physical and{" "}
+                  {adapterInfo.adapters.filter((a) => a.is_virtual).length} virtual/loopback interfaces.
+                </p>
               )}
             </section>
           )}
 
           {activeSection === "apps" && (
-            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-              <div className="card-head" style={{ marginBottom: 0 }}>
-                <div>
-                  <h2 className="card-title">Application Tracking (ETW)</h2>
-                  <p className="card-sub">
-                    Per-application byte attribution uses Windows Event Tracing (Kernel-Network)
-                  </p>
-                </div>
-                {appMonitor && (
-                  <span className={`badge ${appMonitor.etw_active ? "blue" : "warn"}`}>
-                    {appMonitor.etw_active ? "ETW Active" : "Connections Only"}
-                  </span>
-                )}
-              </div>
+            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <h2 className="card-title" style={{ marginBottom: 8 }}>App tracking</h2>
 
               <ToggleRow
                 title="Windows ETW per-app metering"
-                desc="Requires restarting NetTrack with Administrator permissions (or Performance Log Users)"
+                desc="Requires restarting NetTrack with Administrator permissions (or Performance Log Users)."
                 checked={Boolean(form.etw_enabled)}
                 onChange={(v) => update("etw_enabled", v)}
               />
 
-              {settings && Boolean(form.etw_enabled) !== Boolean(settings.etw_enabled) && (
-                <div className="notice-banner warn" style={{ fontSize: 12.5 }}>
-                  Restart NetTrack after saving to apply the ETW monitoring change.
-                </div>
-              )}
-
               {appMonitor && (
-                <div className="card-subtle" style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 12.5 }}>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                    <div>
-                      <div className="text-muted">Mode</div>
-                      <div className="mono" style={{ marginTop: 2 }}>{appMonitor.mode}</div>
-                    </div>
-                    <div>
-                      <div className="text-muted">Elevated privileges</div>
-                      <div className="mono" style={{ marginTop: 2 }}>
-                        {appMonitor.is_admin ? "Yes (Admin)" : "No (Standard user)"}
-                      </div>
-                    </div>
+                <>
+                  <div className="rd-settings-row">
+                    <span className="rd-settings-row-label">Mode</span>
+                    <span className="rd-kv-val">{appMonitor.mode}</span>
                   </div>
-                  {appMonitor.message && (
-                    <div className="text-muted" style={{ marginTop: 4 }}>{appMonitor.message}</div>
-                  )}
-                </div>
+                  <div className="rd-settings-row">
+                    <span className="rd-settings-row-label">Elevated privileges</span>
+                    <span className="rd-kv-val">
+                      {appMonitor.is_admin ? "Yes (Admin)" : "No (Standard user)"}
+                    </span>
+                  </div>
+                </>
               )}
             </section>
           )}
 
           {activeSection === "screentime" && (
-            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-              <div className="card-head" style={{ marginBottom: 0 }}>
-                <div>
-                  <h2 className="card-title">Screen Time</h2>
-                  <p className="card-sub">
-                    Track total laptop active time and per-app foreground usage locally via native Windows APIs
-                  </p>
-                </div>
-                <span className="badge blue">Privacy-first</span>
-              </div>
+            <section className="card" style={{ display: "flex", flexDirection: "column" }}>
+              <h2 className="card-title" style={{ marginBottom: 8 }}>Screen time</h2>
 
               <ToggleRow
-                title="Track laptop & app screen time"
-                desc="Records only process/app names and active durations. Window titles, URLs, and keystrokes are never collected."
+                title="Track screen time"
+                desc="Only app names and durations. Never window titles, URLs or keys."
                 checked={Boolean(form.screen_time_enabled ?? true)}
                 onChange={(v) => update("screen_time_enabled", v)}
               />
 
-              <div className="form-grid">
-                <label className="field">
-                  <span className="field-label">Idle timeout</span>
-                  <select
-                    className="select"
-                    value={Number(form.screen_time_idle_seconds) || 180}
-                    onChange={(e) => update("screen_time_idle_seconds", Number(e.target.value))}
-                  >
-                    <option value={60}>1 minute</option>
-                    <option value={120}>2 minutes</option>
-                    <option value={180}>3 minutes (Recommended)</option>
-                    <option value={300}>5 minutes</option>
-                    <option value={600}>10 minutes</option>
-                    <option value={900}>15 minutes</option>
-                    <option value={1800}>30 minutes</option>
-                  </select>
-                  <span className="field-hint">Stops counting active time after no mouse/keyboard input.</span>
-                </label>
-
-                <label className="field">
-                  <span className="field-label">Daily screen time goal (hours)</span>
-                  <input
-                    type="number"
-                    min="0"
-                    max="24"
-                    step="0.5"
-                    className="input"
-                    value={form.screen_time_daily_goal_hours ?? 0}
-                    onChange={(e) => update("screen_time_daily_goal_hours", e.target.value)}
-                  />
-                  <span className="field-hint">Set 0 to hide the daily goal progress bar.</span>
-                </label>
+              <div className="rd-settings-row">
+                <span className="rd-settings-row-label">Idle timeout</span>
+                <select
+                  className="rd-inline-select"
+                  value={Number(form.screen_time_idle_seconds) || 180}
+                  onChange={(e) => update("screen_time_idle_seconds", Number(e.target.value))}
+                  aria-label="Idle timeout"
+                >
+                  <option value={60}>1 minute</option>
+                  <option value={120}>2 minutes</option>
+                  <option value={180}>3 minutes</option>
+                  <option value={300}>5 minutes</option>
+                  <option value={600}>10 minutes</option>
+                  <option value={900}>15 minutes</option>
+                  <option value={1800}>30 minutes</option>
+                </select>
               </div>
 
-              <div className="notice-banner" style={{ fontSize: 12.5 }}>
-                Screen time pauses automatically when the computer is locked, sleeping, or idle. On non-Windows hosts, NetTrack honestly reports tracking as unavailable instead of fabricating values.
+              <div className="rd-settings-row">
+                <span className="rd-settings-row-label">Daily goal</span>
+                <select
+                  className="rd-inline-select"
+                  value={currentGoalValue}
+                  onChange={(e) => update("screen_time_daily_goal_hours", Number(e.target.value))}
+                  aria-label="Daily goal"
+                >
+                  <option value={0}>No goal</option>
+                  {goalOptions.filter((h) => h > 0).map((h) => (
+                    <option key={h} value={h}>{h} hours</option>
+                  ))}
+                  {hasCustomGoal && (
+                    <option value={currentGoalValue}>{currentGoalValue} hours</option>
+                  )}
+                </select>
               </div>
 
-              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+              <ToggleRow
+                title="Weekly recap"
+                desc="New: a short summary every Monday."
+                checked={weeklyRecap}
+                onChange={handleWeeklyRecapToggle}
+              />
+
+              <div style={{ display: "flex", gap: 12, flexWrap: "wrap", paddingTop: 14 }}>
                 <a className="btn" href={api.exportCsvUrl("screentime", 30)} download>
-                  <Download size={14} /> Export screen time CSV (30d)
+                  Export CSV (30 days)
                 </a>
-                <button type="button" className="btn btn-danger" onClick={() => handleReset("screen_time")}>
-                  <Trash2 size={14} /> Reset screen time history
+                <button type="button" className="btn" onClick={() => handleReset("screen_time")}>
+                  Reset history
                 </button>
               </div>
             </section>
@@ -874,136 +656,91 @@ export default function Settings({ settings, onSettingsUpdated }) {
           {activeSection === "updates" && <UpdateCard unitMode={unitMode} />}
 
           {activeSection === "privacy" && (
-            <>
-              <section className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                <div className="card-head" style={{ marginBottom: 0 }}>
-                  <div>
-                    <h2 className="card-title">Data &amp; Privacy</h2>
-                    <p className="card-sub">
-                      Usage history stays locally on your computer in SQLite—no telemetry or cloud sync
-                    </p>
-                  </div>
-                  <span className="badge blue">Local-only</span>
-                </div>
+            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <h2 className="card-title" style={{ marginBottom: 8 }}>Data and privacy</h2>
 
-                <div className="card-subtle" style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 12.5 }}>
-                  <div>
-                    <div className="text-muted">SQLite database</div>
-                    <div className="mono" style={{ marginTop: 2, wordBreak: "break-all" }}>
-                      {health?.db_path || "%LOCALAPPDATA%\\NetTrack\\nettrack.db"}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-muted">Backend log file</div>
-                    <div className="mono" style={{ marginTop: 2, wordBreak: "break-all" }}>
-                      {health?.log_path || "%LOCALAPPDATA%\\NetTrack\\nettrack.log"}
-                    </div>
-                  </div>
-                </div>
+              <div className="rd-settings-row">
+                <span className="rd-settings-row-label">SQLite database</span>
+                <span className="rd-kv-val mono" style={{ fontSize: 12.5, wordBreak: "break-all" }}>
+                  {health?.db_path || "%LOCALAPPDATA%\\NetTrack\\nettrack.db"}
+                </span>
+              </div>
+              <div className="rd-settings-row">
+                <span className="rd-settings-row-label">Backend log</span>
+                <span className="rd-kv-val mono" style={{ fontSize: 12.5, wordBreak: "break-all" }}>
+                  {health?.log_path || "%LOCALAPPDATA%\\NetTrack\\nettrack.log"}
+                </span>
+              </div>
 
-                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                  <a className="btn" href={api.exportCsvUrl("usage", 30)} download>
-                    <Download size={14} /> Export usage CSV (30d)
-                  </a>
-                  <a className="btn" href={api.exportCsvUrl("apps", 30)} download>
-                    <Download size={14} /> Export apps CSV (30d)
-                  </a>
-                  <a className="btn" href={api.exportCsvUrl("screentime", 30)} download>
-                    <Download size={14} /> Export screen time CSV (30d)
-                  </a>
-                  {desktopBridge?.openDataFolder && (
-                    <button type="button" className="btn" onClick={() => desktopBridge.openDataFolder()}>
-                      <FolderOpen size={14} /> Open data folder
-                    </button>
-                  )}
-                </div>
-              </section>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", paddingTop: 14 }}>
+                <a className="btn" href={api.exportCsvUrl("usage", 30)} download>
+                  <Download size={14} /> Export usage CSV
+                </a>
+                <a className="btn" href={api.exportCsvUrl("apps", 30)} download>
+                  <Download size={14} /> Export apps CSV
+                </a>
+                <a className="btn" href={api.exportCsvUrl("screentime", 30)} download>
+                  <Download size={14} /> Export screen time CSV
+                </a>
+                {desktopBridge?.openDataFolder && (
+                  <button type="button" className="btn" onClick={() => desktopBridge.openDataFolder()}>
+                    <FolderOpen size={14} /> Open data folder
+                  </button>
+                )}
+              </div>
 
-              <section className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <div className="card-head" style={{ marginBottom: 0 }}>
-                  <div>
-                    <h2 className="card-title">Reset &amp; Cleanup</h2>
-                    <p className="card-sub">Manage session counters, alert logs, and stored history</p>
-                  </div>
-                </div>
-                <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                  <button type="button" className="btn" onClick={() => handleReset("session")}>
-                    Reset session counters
-                  </button>
-                  <button type="button" className="btn" onClick={() => handleReset("alerts")}>
-                    Clear alert log
-                  </button>
-                  <button type="button" className="btn btn-danger" onClick={() => handleReset("history")}>
-                    <Trash2 size={14} /> Delete all stored usage history
-                  </button>
-                </div>
-              </section>
-            </>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", paddingTop: 12 }}>
+                <button type="button" className="btn" onClick={() => handleReset("session")}>
+                  Reset session
+                </button>
+                <button type="button" className="btn" onClick={() => handleReset("alerts")}>
+                  Clear alert log
+                </button>
+                <button type="button" className="btn btn-danger" onClick={() => handleReset("history")}>
+                  <Trash2 size={14} /> Delete all history
+                </button>
+              </div>
+            </section>
           )}
 
           {activeSection === "about" && (
-            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <div className="card-head" style={{ marginBottom: 0 }}>
-                <div>
-                  <h2 className="card-title">About NetTrack</h2>
-                  <p className="card-sub">Local Windows network data monitor</p>
-                </div>
-                <span className="badge mono">v{appVersion}</span>
+            <section className="card" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <h2 className="card-title" style={{ marginBottom: 8 }}>About NetTrack</h2>
+
+              <div className="rd-settings-row">
+                <span className="rd-settings-row-label">Version</span>
+                <span className="rd-kv-val">v{appVersion}</span>
+              </div>
+              <div className="rd-settings-row">
+                <span className="rd-settings-row-label">License</span>
+                <span className="rd-kv-val">MIT License</span>
+              </div>
+              <div className="rd-settings-row">
+                <span className="rd-settings-row-label">API endpoint</span>
+                <span className="rd-kv-val">127.0.0.1:8000 (localhost only)</span>
+              </div>
+              <div className="rd-settings-row">
+                <span className="rd-settings-row-label">App monitor mode</span>
+                <span className="rd-kv-val">{health?.app_monitor_mode || "—"}</span>
               </div>
 
-              <div className="card-subtle" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, fontSize: 12.5 }}>
-                <div>
-                  <div className="text-muted">Version</div>
-                  <div className="mono" style={{ marginTop: 2 }}>v{appVersion}</div>
-                </div>
-                <div>
-                  <div className="text-muted">License</div>
-                  <div style={{ marginTop: 2 }}>MIT License</div>
-                </div>
-                <div>
-                  <div className="text-muted">API endpoint</div>
-                  <div className="mono" style={{ marginTop: 2 }}>127.0.0.1:8000 (localhost only)</div>
-                </div>
-                <div>
-                  <div className="text-muted">App monitor mode</div>
-                  <div className="mono" style={{ marginTop: 2 }}>{health?.app_monitor_mode || "—"}</div>
-                </div>
-              </div>
-
-              <div style={{ fontSize: 12.5, color: "var(--text-secondary)", lineHeight: 1.55 }}>
-                <strong style={{ color: "var(--text-main)" }}>Monitoring notes:</strong> Per-application byte counts require
-                Windows ETW with Administrator permissions (otherwise NetTrack honestly shows active socket connections
-                without fabricating byte totals). Optional speed tests and update checks are the only outbound connections
-                besides lightweight online connectivity probes.
-              </div>
-
-              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                <a
-                  className="btn"
-                  href="https://github.com/harshityadaveng/nettrack"
-                  target="_blank"
-                  rel="noreferrer"
-                >
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", paddingTop: 16 }}>
+                <a className="btn" href="https://github.com/harshityadaveng/nettrack" target="_blank" rel="noreferrer">
                   <ExternalLink size={14} /> GitHub Repository
                 </a>
-                <a
-                  className="btn"
-                  href="https://github.com/harshityadaveng/nettrack/releases"
-                  target="_blank"
-                  rel="noreferrer"
-                >
+                <a className="btn" href="https://github.com/harshityadaveng/nettrack/releases" target="_blank" rel="noreferrer">
                   <ExternalLink size={14} /> Releases
                 </a>
               </div>
             </section>
           )}
 
-          {/* Persistent Unsaved Changes Save Bar for Backend Settings */}
+          {/* Persistent Unsaved Changes Bar */}
           {hasUnsaved && (
             <div className="settings-save-bar" role="region" aria-label="Save pending settings">
-              <div style={{ fontSize: 13 }}>
+              <div style={{ fontSize: 13.5 }}>
                 <strong>You have unsaved changes</strong>{" "}
-                <span className="text-muted">({dirtyFields.size} setting{dirtyFields.size === 1 ? "" : "s"} modified)</span>
+                <span className="text-muted">({dirtyFields.size} modified)</span>
               </div>
               <div style={{ display: "flex", gap: 8 }}>
                 <button type="button" className="btn" disabled={saving} onClick={handleDiscard}>

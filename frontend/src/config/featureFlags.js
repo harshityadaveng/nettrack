@@ -14,7 +14,7 @@
 export const LOCAL_FLAGS_KEY = "nettrack_feature_flags_v1";
 
 export const DEFAULT_FEATURE_FLAGS = Object.freeze({
-  showSeasonalBanner: true,
+  showSeasonalBanner: false,
   showLivePeakSub: true,
   compactOverviewCards: false,
   showDailyProjection: true,

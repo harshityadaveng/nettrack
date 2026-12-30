@@ -11,7 +11,16 @@ import { api } from "./services/api.js";
 import { usePolling } from "./hooks/usePolling.js";
 import { useHotUpdate } from "./hooks/useHotUpdate.js";
 
-const VALID_TABS = ["overview", "usage", "apps", "screentime", "network", "settings"];
+const HASH_TO_TAB = {
+  overview: "overview",
+  today: "overview",
+  usage: "usage",
+  data: "usage",
+  apps: "apps",
+  screentime: "screentime",
+  network: "network",
+  settings: "settings",
+};
 
 const SNOW_PREF_KEY = "nettrack_winter_snow";
 const DISMISS_PREF_KEY = "nettrack_dismissed_announcement";
@@ -25,8 +34,8 @@ function getBuiltinSeasonalAnnouncement() {
       id: "new-year-2027-card",
       theme: "winter",
       badge: "2027",
-      title: "🎉 Happy New Year 2027!",
-      message: "Wishing you fast speeds and an amazing year ahead! 💙",
+      title: "Happy New Year 2027!",
+      message: "Wishing you fast speeds and an amazing year ahead!",
       signature: "Thanks for Using NetTrack — Team NetTrack",
       snow: true,
       start_date: "2026-12-20",
@@ -40,19 +49,29 @@ function getBuiltinSeasonalAnnouncement() {
 export default function App() {
   const [activeTab, setActiveTab] = useState(() => {
     const h = window.location.hash.replace("#", "").toLowerCase();
-    return VALID_TABS.includes(h) ? h : "overview";
+    return HASH_TO_TAB[h] || "overview";
   });
+  const [settingsSection, setSettingsSection] = useState("screentime");
 
   useEffect(() => {
     const onHashChange = () => {
       const h = window.location.hash.replace("#", "").toLowerCase();
-      if (VALID_TABS.includes(h)) {
-        setActiveTab(h);
+      if (HASH_TO_TAB[h]) {
+        setActiveTab(HASH_TO_TAB[h]);
       }
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
+
+  const navigateTo = useCallback((tab, options = {}) => {
+    const next = HASH_TO_TAB[tab] || "overview";
+    if (options.section) {
+      setSettingsSection(options.section);
+    }
+    setActiveTab(next);
+  }, []);
+
   const [live, setLive] = useState(null);
   const [settings, setSettings] = useState(null);
   const [backendError, setBackendError] = useState("");
@@ -135,21 +154,6 @@ export default function App() {
     });
   };
 
-  const handleToggleWinterFromNav = () => {
-    if (dismissedId === announcement?.id) {
-      setDismissedId("");
-      setSnowEnabled(true);
-      try {
-        localStorage.removeItem(DISMISS_PREF_KEY);
-        localStorage.setItem(SNOW_PREF_KEY, "1");
-      } catch {
-        // ignore
-      }
-    } else {
-      handleDismissAnnouncement();
-    }
-  };
-
   const handleDismissAnnouncement = () => {
     const id = announcement?.id || "";
     setDismissedId(id);
@@ -177,14 +181,11 @@ export default function App() {
 
       <TopNav
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={navigateTo}
         online={Boolean(live?.online)}
         latencyMs={live?.latency_ms ?? null}
         backendError={backendError}
         updateInfo={live?.update}
-        hasSeasonalTheme={hasSeasonal}
-        showWinter={bannerVisible}
-        onToggleWinter={handleToggleWinterFromNav}
         showScreenTime={Boolean(featureFlags.showScreenTime)}
       />
 
@@ -203,7 +204,11 @@ export default function App() {
             </div>
             <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
               {updateNotification.type === "major-available" && (
-                <button type="button" className="btn btn-primary" onClick={() => setActiveTab("settings")}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => navigateTo("settings", { section: "updates" })}
+                >
                   Review Update
                 </button>
               )}
@@ -234,29 +239,43 @@ export default function App() {
             live={live}
             settings={settings}
             onAckAlert={handleAckAlert}
-            onNavigate={setActiveTab}
+            onNavigate={navigateTo}
             showScreenTime={Boolean(featureFlags.showScreenTime)}
           />
         )}
-        {activeTab === "usage" && <DataUsage settings={settings} />}
-        {activeTab === "apps" && <Applications settings={settings} />}
+        {activeTab === "usage" && (
+          <DataUsage live={live} settings={settings} onNavigate={navigateTo} />
+        )}
+        {activeTab === "apps" && (
+          <Applications settings={settings} />
+        )}
         {activeTab === "screentime" && featureFlags.showScreenTime && (
-          <ScreenTime settings={settings} />
+          <ScreenTime settings={settings} onNavigate={navigateTo} />
         )}
         {activeTab === "screentime" && !featureFlags.showScreenTime && (
           <Overview
             live={live}
             settings={settings}
             onAckAlert={handleAckAlert}
-            onNavigate={setActiveTab}
+            onNavigate={navigateTo}
             showScreenTime={false}
           />
         )}
         {activeTab === "network" && (
-          <Network settings={settings} onSettingsUpdated={setSettings} />
+          <Network
+            live={live}
+            settings={settings}
+            onRefreshLive={pollLive}
+            onNavigate={navigateTo}
+          />
         )}
         {activeTab === "settings" && (
-          <Settings settings={settings} onSettingsUpdated={setSettings} />
+          <Settings
+            settings={settings}
+            onSettingsUpdated={setSettings}
+            initialSection={settingsSection}
+            onSectionChange={setSettingsSection}
+          />
         )}
       </main>
     </div>
