@@ -21,6 +21,8 @@ function createMajorUpdater({
 }) {
   const autoUpdater = loadElectronUpdater(injectedUpdater);
   let usingElectronUpdater = Boolean(autoUpdater && (isPackaged || injectedUpdater));
+  let fallbackTriggeredForCheck = false;
+  let lastForceFlag = false;
 
   let state = {
     provider: usingElectronUpdater ? "electron-updater" : "inno-setup-fallback",
@@ -28,7 +30,9 @@ function createMajorUpdater({
     currentVersion: appVersion,
     latestVersion: null,
     updateAvailable: false,
+    releaseUrl: null,
     releaseNotes: "",
+    assetSize: 0,
     percent: 0,
     downloadedBytes: 0,
     totalBytes: 0,
@@ -101,9 +105,15 @@ function createMajorUpdater({
 
     autoUpdater.on("error", (err) => {
       const msg = err?.message || "Major update error.";
-      // Inno Setup releases do not publish NSIS latest.yml; fallback handles those cleanly.
+      // Inno Setup releases do not publish NSIS latest.yml; switch cleanly to fallback without hanging.
       const isMissingFeed = /latest\.yml|404|Cannot find channel/i.test(msg);
       if (isMissingFeed && backendFallback?.check) {
+        if (!fallbackTriggeredForCheck) {
+          fallbackTriggeredForCheck = true;
+          usingElectronUpdater = false;
+          state.provider = "inno-setup-fallback";
+          checkViaFallback(lastForceFlag).catch(() => {});
+        }
         return;
       }
       state.status = "error";
@@ -121,13 +131,22 @@ function createMajorUpdater({
   }
 
   async function checkForUpdates(force = false) {
+    lastForceFlag = Boolean(force);
+    fallbackTriggeredForCheck = false;
     if (usingElectronUpdater) {
       try {
         await autoUpdater.checkForUpdates();
+        // Guard against electron-updater swallowing a missing-feed error and leaving status stuck at "checking"
+        if (usingElectronUpdater && state.status === "checking" && backendFallback?.check && !fallbackTriggeredForCheck) {
+          fallbackTriggeredForCheck = true;
+          usingElectronUpdater = false;
+          state.provider = "inno-setup-fallback";
+          return checkViaFallback(force);
+        }
         return { ...state };
       } catch (err) {
-        // Fall back smoothly to existing GitHub/Inno Setup updater when NSIS latest.yml isn't present
-        if (backendFallback?.check) {
+        if (backendFallback?.check && !fallbackTriggeredForCheck) {
+          fallbackTriggeredForCheck = true;
           usingElectronUpdater = false;
           state.provider = "inno-setup-fallback";
           return checkViaFallback(force);
@@ -164,10 +183,12 @@ function createMajorUpdater({
     state.currentVersion = res.current_version || appVersion;
     state.latestVersion = res.latest_version || null;
     state.updateAvailable = Boolean(res.update_available);
+    state.releaseUrl = res.release_url || state.releaseUrl;
     state.releaseNotes = res.release_notes || "";
+    state.assetSize = Number(res.asset_size || 0);
     state.percent = Number(res.percent || 0);
     state.downloadedBytes = Number(res.downloaded_bytes || 0);
-    state.totalBytes = Number(res.total_bytes || 0);
+    state.totalBytes = Number(res.total_bytes || res.asset_size || 0);
     state.checkedAt = res.checked_at || state.checkedAt;
     state.error = res.error || null;
     emit();
@@ -189,8 +210,15 @@ function createMajorUpdater({
       return { ...state };
     }
     if (backendFallback?.download) {
-      const res = await backendFallback.download();
-      syncFromFallback(res);
+      state.error = null;
+      try {
+        const res = await backendFallback.download();
+        syncFromFallback(res);
+      } catch (err) {
+        state.status = "error";
+        state.error = err?.message || "Download failed.";
+        emit();
+      }
     }
     return { ...state };
   }
@@ -211,16 +239,24 @@ function createMajorUpdater({
       return { ...state };
     }
     if (backendFallback?.install) {
-      const res = await backendFallback.install();
-      syncFromFallback(res);
-      if (res?.status === "installing") {
-        recordHistory?.({
-          updateId: `major-${state.latestVersion || "unknown"}`,
-          updateType: "major",
-          previousVersion: appVersion,
-          installedVersion: state.latestVersion || "",
-          status: "installing",
-        });
+      try {
+        const res = await backendFallback.install();
+        syncFromFallback(res);
+        if (res?.status === "installing") {
+          // Critical: mark Electron as installing BEFORE exiting so stopBackend() never uses taskkill /T!
+          onBeforeQuitAndInstall?.();
+          recordHistory?.({
+            updateId: `major-${state.latestVersion || "unknown"}`,
+            updateType: "major",
+            previousVersion: appVersion,
+            installedVersion: state.latestVersion || "",
+            status: "installing",
+          });
+        }
+      } catch (err) {
+        state.status = "error";
+        state.error = err?.message || "Could not launch installer.";
+        emit();
       }
     }
     return { ...state };

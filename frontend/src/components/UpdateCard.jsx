@@ -72,13 +72,14 @@ export default function UpdateCard({ unitMode = "decimal" }) {
   const handleCheck = async () => {
     setBusy(true);
     setMessage("");
+    setInfo((prev) => (prev ? { ...prev, status: "checking", error: null } : prev));
     try {
       if (desktopBridge?.checkSmartUpdates) {
         const res = await desktopBridge.checkSmartUpdates(true);
         if (res?.status) setSmart(res.status);
         if (res?.applied) {
           setMessage(`Minor update v${res.version} verified and applied.`);
-        } else if (res?.error) {
+        } else if (res?.error && !res?.status?.major?.updateAvailable) {
           setMessage(res.error);
         }
         await fetchBackendStatus(false);
@@ -121,6 +122,7 @@ export default function UpdateCard({ unitMode = "decimal" }) {
 
   const handleDownload = async () => {
     setBusy(true);
+    setMessage("");
     try {
       if (desktopBridge?.downloadMajorUpdate) {
         const majorSt = await desktopBridge.downloadMajorUpdate();
@@ -141,15 +143,22 @@ export default function UpdateCard({ unitMode = "decimal" }) {
 
   const handleInstall = async () => {
     setBusy(true);
+    setMessage("");
     try {
       if (desktopBridge?.installMajorUpdate) {
         const majorSt = await desktopBridge.installMajorUpdate();
         if (majorSt) {
           setSmart((prev) => (prev ? { ...prev, major: majorSt } : prev));
+          if (majorSt.status === "error" && majorSt.error) {
+            setMessage(majorSt.error);
+          }
         }
       } else {
         const st = await api.installUpdate();
         setInfo(st);
+        if (st?.status === "error" && st.error) {
+          setMessage(st.error);
+        }
       }
     } catch (err) {
       setInfo((prev) => ({ ...(prev || {}), status: "error", error: err.message }));
@@ -161,14 +170,32 @@ export default function UpdateCard({ unitMode = "decimal" }) {
   const major = smart?.major;
   const appVersion = smart?.appVersion || info?.current_version || "1.0.18-beta.4";
   const hotVersion = smart?.hotUpdateVersion || "1.0.0";
-  const status = major?.status && major.status !== "idle" ? major.status : info?.status || "idle";
+  const STATUS_RANK = {
+    idle: 0,
+    error: 1,
+    up_to_date: 2,
+    checking: 3,
+    available: 4,
+    ready: 5,
+    downloading: 6,
+    verifying: 7,
+    installing: 8,
+  };
+  const mStatus = major?.status || "idle";
+  const bStatus = info?.status || "idle";
+  const status =
+    (STATUS_RANK[bStatus] ?? 0) > (STATUS_RANK[mStatus] ?? 0)
+      ? bStatus
+      : mStatus;
   const latestVersion = major?.latestVersion || info?.latest_version || null;
-  const updateAvailable = Boolean(major?.updateAvailable ?? info?.update_available);
+  const updateAvailable = Boolean(major?.updateAvailable || info?.update_available);
+  const releaseUrl = major?.releaseUrl || info?.release_url || null;
   const releaseNotes = major?.releaseNotes || info?.release_notes || "";
-  const percent = Number(major?.percent ?? info?.percent ?? 0);
-  const downloadedBytes = Number(major?.downloadedBytes ?? info?.downloaded_bytes ?? 0);
-  const totalBytes = Number(major?.totalBytes ?? info?.total_bytes ?? info?.asset_size ?? 0);
-  const errorText = major?.error || info?.error || null;
+  const percent = Number(bStatus === "downloading" || bStatus === "verifying" ? info?.percent ?? major?.percent ?? 0 : major?.percent ?? info?.percent ?? 0);
+  const downloadedBytes = Number(info?.downloaded_bytes || major?.downloadedBytes || 0);
+  const totalBytes = Number(info?.total_bytes || major?.totalBytes || major?.assetSize || info?.asset_size || 0);
+  const assetSize = Number(major?.assetSize || info?.asset_size || 0);
+  const errorText = status === "error" ? (major?.error || info?.error || null) : null;
   const isDownloading = status === "downloading" || status === "verifying";
   const prefs = smart?.preferences || {
     autoMinorUpdates: true,
@@ -234,10 +261,10 @@ export default function UpdateCard({ unitMode = "decimal" }) {
       {status === "available" && updateAvailable && (
         <div className="card-subtle" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <strong style={{ fontSize: 13.5 }}>Major release v{latestVersion} is available</strong>
-            {info?.asset_size > 0 && (
+            <strong style={{ fontSize: 13.5 }}>Release v{latestVersion} is available</strong>
+            {assetSize > 0 && (
               <span className="mono text-muted" style={{ fontSize: 12 }}>
-                {formatBytes(info.asset_size, unitMode)}
+                {formatBytes(assetSize, unitMode)}
               </span>
             )}
           </div>
@@ -250,8 +277,8 @@ export default function UpdateCard({ unitMode = "decimal" }) {
             <button type="button" className="btn btn-primary" disabled={busy} onClick={handleDownload}>
               <Download size={14} /> Update Now
             </button>
-            {info?.release_url && (
-              <a className="btn" href={info.release_url} target="_blank" rel="noreferrer">
+            {releaseUrl && (
+              <a className="btn" href={releaseUrl} target="_blank" rel="noreferrer">
                 View release notes
               </a>
             )}

@@ -29,19 +29,70 @@ INSTALLER_ASSET_NAME = "NetTrack-Setup.exe"
 CHECK_CACHE_SECONDS = 600  # Check GitHub at most once per 10 minutes unless forced
 
 
-def parse_version(tag: str) -> tuple[int, ...]:
+def parse_version(tag: str) -> tuple[int, int, int, tuple[int | str, ...]]:
+    """Parse SemVer tag into (major, minor, patch, prerelease_tuple).
+
+    Empty prerelease tuple denotes a stable release (which ranks higher than any
+    prerelease of the same major.minor.patch).
+    """
     cleaned = str(tag or "").strip().lstrip("vV")
-    nums = re.findall(r"\d+", cleaned.split("-", 1)[0])
+    # Strip build metadata (+...) before parsing
+    cleaned = cleaned.split("+", 1)[0]
+    if "-" in cleaned:
+        core_str, pre_str = cleaned.split("-", 1)
+    else:
+        core_str, pre_str = cleaned, ""
+
+    nums = re.findall(r"\d+", core_str)
     if not nums:
-        return (0, 0, 0)
+        return (0, 0, 0, ())
     parts = [int(n) for n in nums[:3]]
     while len(parts) < 3:
         parts.append(0)
-    return tuple(parts)
+
+    pre_parts: list[int | str] = []
+    if pre_str:
+        for tok in pre_str.split("."):
+            t = tok.strip()
+            if not t:
+                continue
+            pre_parts.append(int(t) if t.isdigit() else t.lower())
+    return (parts[0], parts[1], parts[2], tuple(pre_parts))
+
+
+def _compare_prerelease(a: tuple[int | str, ...], b: tuple[int | str, ...]) -> int:
+    if a == b:
+        return 0
+    if not a:
+        return 1  # stable > prerelease
+    if not b:
+        return -1  # prerelease < stable
+    for x, y in zip(a, b):
+        if x == y:
+            continue
+        if isinstance(x, int) and isinstance(y, int):
+            return -1 if x < y else 1
+        if isinstance(x, int):
+            return -1  # numeric identifiers have lower precedence than non-numeric
+        if isinstance(y, int):
+            return 1
+        return -1 if x < y else 1
+    if len(a) == len(b):
+        return 0
+    return -1 if len(a) < len(b) else 1
+
+
+def compare_versions(a_tag: str, b_tag: str) -> int:
+    """Return -1 if a < b, 0 if a == b, 1 if a > b using SemVer 2.0 rules."""
+    pa = parse_version(a_tag)
+    pb = parse_version(b_tag)
+    if pa[:3] != pb[:3]:
+        return -1 if pa[:3] < pb[:3] else 1
+    return _compare_prerelease(pa[3], pb[3])
 
 
 def is_newer_version(latest_tag: str, current_version: str = APP_VERSION) -> bool:
-    return parse_version(latest_tag) > parse_version(current_version)
+    return compare_versions(latest_tag, current_version) > 0
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -193,17 +244,20 @@ class AutoUpdater:
 
         newer = is_newer_version(tag, APP_VERSION)
         with self._lock:
+            prev_ver = self._state.get("latest_version")
+            stale_installer = (not newer) or (prev_ver != latest_clean)
             self._state.update(
                 {
                     "status": "available" if newer else "up_to_date",
                     "latest_version": latest_clean,
                     "update_available": newer,
                     "release_url": release.get("html_url") or RELEASES_PAGE_URL,
-                    "release_notes": str(release.get("body") or "").strip()[:1200],
+                    "release_notes": str(release.get("body") or "").strip()[:2500],
                     "asset_name": installer.get("name") if installer else None,
                     "asset_url": installer.get("browser_download_url") if installer else None,
                     "asset_size": int(installer.get("size") or 0) if installer else 0,
                     "asset_sha256": sha256_expected,
+                    "installer_path": None if stale_installer else self._state.get("installer_path"),
                     "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                     "error": None if (not newer or installer) else "Update found, but NetTrack-Setup.exe asset is missing.",
                 }
@@ -222,6 +276,10 @@ class AutoUpdater:
                 pass
             else:
                 url = str(self._state["asset_url"])
+                if not url.lower().startswith("https://"):
+                    self._state["status"] = "error"
+                    self._state["error"] = "Refusing insecure non-HTTPS update URL."
+                    return dict(self._state)
                 version = str(self._state["latest_version"] or "latest")
                 expected_size = int(self._state["asset_size"] or 0)
                 expected_sha = self._state["asset_sha256"]
@@ -285,9 +343,21 @@ class AutoUpdater:
             with self._lock:
                 self._state["status"] = "verifying"
 
+            if downloaded <= 0:
+                part.unlink(missing_ok=True)
+                raise ValueError("Downloaded installer file is empty. Please retry.")
+
+            if header_len > 0 and downloaded != header_len:
+                part.unlink(missing_ok=True)
+                raise ValueError("Downloaded installer was incomplete. Please retry.")
+
+            if expected_size > 0 and downloaded != expected_size:
+                part.unlink(missing_ok=True)
+                raise ValueError("Downloaded installer size does not match release metadata. Please retry.")
+
             if expected_sha:
                 actual_sha = hasher.hexdigest().lower()
-                if actual_sha != expected_sha:
+                if actual_sha != expected_sha.lower():
                     part.unlink(missing_ok=True)
                     raise ValueError("Downloaded installer failed SHA-256 verification. Please retry.")
 

@@ -19,6 +19,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
   - New **Settings → Monitoring → Hostel Wi-Fi** tab (`HostelWifiCard.jsx`) with status (`Disabled` / `Connected` / `Waiting for Wi-Fi` / `Logging in` / `Failed`), last login time, failure counter, write-only password input, **Save settings**, **Test login now**, **Delete saved password**, and existing **Launch with Windows** toggle.
   - Automated mock MikroTik portal, power-cut recovery & security test suite (`tests/hostel-auto-login.test.mjs`).
 
+### Fixed
+- **Launch with Windows (`electron/startupManager.js`, `main.js`, `preload.js`, `Settings.jsx`, `WidgetSettingsCard.jsx`):**
+  - Fixed Windows toggle snapping back to OFF due to `app.getLoginItemSettings()` being called without matching `args: ["--hidden"]`.
+  - Unified autostart on the single canonical `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\NetTrack` key matching `windows/installer.iss`, cleaned up duplicate Electron startup entries, and added live sync across General, Floating widget, Hostel Wi-Fi, and the System Tray menu (`tests/startup-manager.test.mjs`).
+- **Update System reliability & security (`backend/services/updater.py`, `electron/majorUpdater.js`, `UpdateCard.jsx`):**
+  - Fixed SemVer 2.0 prerelease comparison in `updater.py` so beta-to-beta (`beta.3` → `beta.4`, `beta.9` → `beta.10`) and beta-to-stable upgrades are properly detected.
+  - Fixed `majorUpdater.js` hanging at `checking` when `electron-updater` emits a missing `latest.yml` error without rejecting.
+  - Fixed **critical Inno Setup install race**: `onBeforeQuitAndInstall()` now runs before quitting in fallback mode so `stopBackend()` never invokes `taskkill /T /F` against the spawned installer.
+  - Enforced HTTPS-only download URLs, non-zero & `Content-Length`/metadata size checks even when API digest is absent, stale `installer_path` cleanup, and clear status precedence + error surfacing in `UpdateCard.jsx` (`tests/test_updater.py`, test 15 in `tests/smart-update.test.mjs`).
+
 ## [1.0.18-beta.3] — 2026-12-30 *(Beta Pre-Release)*
 
 ### Added

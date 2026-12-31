@@ -14,6 +14,12 @@ contextBridge.exposeInMainWorld("nettrackDesktop", {
   resetWidgetSize: () => ipcRenderer.invoke("nettrack:reset-widget-size"),
   getLaunchWithWindows: () => ipcRenderer.invoke("nettrack:get-launch-with-windows"),
   setLaunchWithWindows: (enabled) => ipcRenderer.invoke("nettrack:set-launch-with-windows", Boolean(enabled)),
+  onLaunchWithWindowsChanged: (callback) => {
+    if (typeof callback !== "function") return () => {};
+    const handler = (_event, enabled) => callback(Boolean(enabled));
+    ipcRenderer.on("nettrack:launch-with-windows-changed", handler);
+    return () => ipcRenderer.removeListener("nettrack:launch-with-windows-changed", handler);
+  },
   onWidgetChanged: (callback) => {
     if (typeof callback !== "function") return () => {};
     const handler = (_event, enabled) => callback(Boolean(enabled));

@@ -178,6 +178,12 @@ export default function Settings({
         .then((val) => setLaunchAtLogin(Boolean(val)))
         .catch(() => {});
     }
+    const unsubLaunch = desktopBridge?.onLaunchWithWindowsChanged?.((val) => {
+      setLaunchAtLogin(Boolean(val));
+    });
+    return () => {
+      unsubLaunch?.();
+    };
   }, [desktopBridge]);
 
   const update = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));

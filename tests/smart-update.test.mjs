@@ -312,7 +312,66 @@ async function runTests() {
     assert.ok(verPy.includes(`APP_VERSION = "${pkg.version}"`));
     assert.ok(iss.includes(`#define MyAppVersion "${pkg.version}"`));
 
-    console.log("ALL 14 SMART UPDATE & SECURITY TEST SUITES PASSED!");
+    // 15. Inno Setup fallback deadlock fix + onBeforeQuitAndInstall called on fallback install
+    let fbBeforeInstall = false;
+    let fbCheckCalled = 0;
+    const swallowedUpdater = {
+      listeners: {},
+      autoDownload: true,
+      autoInstallOnAppQuit: true,
+      allowDowngrade: true,
+      on(ev, cb) { this.listeners[ev] = cb; },
+      async checkForUpdates() {
+        this.listeners["checking-for-update"]?.();
+        // Simulate electron-updater emitting missing latest.yml error and resolving without rejecting
+        this.listeners["error"]?.(new Error("Cannot find latest.yml in the latest release artifacts (404)"));
+        return null;
+      },
+      async downloadUpdate() {},
+      quitAndInstall() {},
+    };
+    const fbMgr = createMajorUpdater({
+      isPackaged: true,
+      appVersion: "1.0.18-beta.3",
+      injectedUpdater: swallowedUpdater,
+      backendFallback: {
+        async check() {
+          fbCheckCalled += 1;
+          return {
+            status: "available",
+            current_version: "1.0.18-beta.3",
+            latest_version: "1.0.18-beta.4",
+            update_available: true,
+            release_url: "https://github.com/harshityadaveng/nettrack/releases/tag/v1.0.18-beta.4",
+            asset_size: 103205174,
+            release_notes: "Beta.4 notes",
+          };
+        },
+        async download() {
+          return { status: "ready", latest_version: "1.0.18-beta.4", update_available: true, percent: 100 };
+        },
+        async install() {
+          return { status: "installing", latest_version: "1.0.18-beta.4", update_available: true };
+        },
+      },
+      onBeforeQuitAndInstall: () => { fbBeforeInstall = true; },
+    });
+    await fbMgr.checkForUpdates(true);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(fbCheckCalled, 1);
+    assert.strictEqual(fbMgr.getStatus().provider, "inno-setup-fallback");
+    assert.strictEqual(fbMgr.getStatus().status, "available");
+    assert.strictEqual(fbMgr.getStatus().assetSize, 103205174);
+    assert.strictEqual(
+      fbMgr.getStatus().releaseUrl,
+      "https://github.com/harshityadaveng/nettrack/releases/tag/v1.0.18-beta.4"
+    );
+    await fbMgr.downloadUpdate();
+    assert.strictEqual(fbMgr.getStatus().status, "ready");
+    await fbMgr.installUpdate();
+    assert.strictEqual(fbBeforeInstall, true, "onBeforeQuitAndInstall must run in Inno Setup fallback mode!");
+
+    console.log("ALL 15 SMART UPDATE & SECURITY TEST SUITES PASSED!");
   } finally {
     server.close();
     fs.rmSync(tmpRoot, { recursive: true, force: true });

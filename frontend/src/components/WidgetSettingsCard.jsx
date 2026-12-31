@@ -118,11 +118,15 @@ export default function WidgetSettingsCard({ onError, onNotice }) {
         if (next.height) setDraftH(String(next.height));
       }
     });
+    const unsubLaunch = desktopBridge.onLaunchWithWindowsChanged?.((val) => {
+      if (active) setLaunchAtLogin(Boolean(val));
+    });
 
     return () => {
       active = false;
       unsubEnabled?.();
       unsubCfg?.();
+      unsubLaunch?.();
     };
   }, [desktopBridge]);
 

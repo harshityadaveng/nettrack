@@ -7,6 +7,7 @@ const { createWidgetManager } = require("./widget");
 const { createSmartUpdater } = require("./smartUpdater");
 const { createMajorUpdater } = require("./majorUpdater");
 const { createHostelAutoLogin } = require("./hostelAutoLogin");
+const { createStartupManager } = require("./startupManager");
 
 nativeTheme.themeSource = "dark";
 
@@ -23,6 +24,15 @@ let widgetManager = null;
 let smartUpdater = null;
 let majorUpdater = null;
 let hostelAutoLogin = null;
+const startupManager = createStartupManager({
+  app,
+  onChanged: (enabled) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("nettrack:launch-with-windows-changed", Boolean(enabled));
+    }
+    rebuildTrayMenu();
+  },
+});
 let isSystemSuspended = false;
 let isQuitting = false;
 let isInstallingUpdate = false;
@@ -257,10 +267,9 @@ function loadTrayIcon(paused = false) {
 
 function rebuildTrayMenu(force = false) {
   if (!tray) return;
-  const loginSettings = app.getLoginItemSettings();
+  const openAtLogin = startupManager.isEnabled();
   const widgetEnabled = Boolean(widgetManager?.isEnabled());
   const widgetMode = widgetManager?.getMode?.() || "floating";
-  const openAtLogin = Boolean(loginSettings.openAtLogin);
   const nextKey = [
     lastTrayState.paused ? 1 : 0,
     lastTrayState.speedText,
@@ -325,12 +334,9 @@ function rebuildTrayMenu(force = false) {
     {
       label: "Start with Windows",
       type: "checkbox",
-      checked: Boolean(loginSettings.openAtLogin),
+      checked: openAtLogin,
       click: (item) => {
-        app.setLoginItemSettings({
-          openAtLogin: item.checked,
-          args: ["--hidden"],
-        });
+        startupManager.setEnabled(item.checked);
       },
     },
     {
@@ -573,23 +579,13 @@ ipcMain.handle("nettrack:get-launch-with-windows", (event) => {
   if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
     return false;
   }
-  try {
-    return Boolean(app.getLoginItemSettings().openAtLogin);
-  } catch {
-    return false;
-  }
+  return startupManager.isEnabled();
 });
 ipcMain.handle("nettrack:set-launch-with-windows", (event, enabled) => {
   if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
     return false;
   }
-  try {
-    app.setLoginItemSettings({ openAtLogin: Boolean(enabled), args: ["--hidden"] });
-    rebuildTrayMenu();
-    return Boolean(app.getLoginItemSettings().openAtLogin);
-  } catch {
-    return false;
-  }
+  return startupManager.setEnabled(Boolean(enabled));
 });
 
 function isMainSender(event) {

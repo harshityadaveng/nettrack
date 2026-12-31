@@ -42,6 +42,7 @@
       "smartUpdater.js",
       "majorUpdater.js",
       "hostelAutoLogin.js",
+      "startupManager.js",
       "package.json"
     ],
     "extraResources": [
