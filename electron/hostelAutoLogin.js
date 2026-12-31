@@ -10,6 +10,8 @@ const DEFAULT_LOGIN_URL = "http://10.11.100.1/login";
 const DEFAULT_CONNECTIVITY_URL = "http://www.msftconnecttest.com/connecttest.txt";
 const EXPECTED_CONNECTIVITY_TEXT = "Microsoft Connect Test";
 const CHECK_INTERVAL_MS = 60 * 1000;
+const RECOVERY_INTERVAL_MS = 10 * 1000;
+const CONNECT_RETRY_THROTTLE_MS = 20 * 1000;
 const REQUEST_TIMEOUT_MS = 8 * 1000;
 const MAX_CONSECUTIVE_FAILURES = 3;
 const MAX_RESPONSE_BYTES = 256 * 1024;
@@ -193,6 +195,40 @@ function validateLoginUrl(raw) {
   }
 }
 
+function parseAvailableSsids(stdout) {
+  if (typeof stdout !== "string" || !stdout) return [];
+  const seen = new Set();
+  const out = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    // Matches lines like "SSID 1 : BOYS HOSTEL 2" while strictly ignoring "BSSID 1 : ..."
+    const m = /^\s*SSID\s+\d+\s*:\s*(.+?)\s*$/i.exec(line);
+    if (!m) continue;
+    const name = m[1].trim();
+    if (name && !seen.has(name)) {
+      seen.add(name);
+      out.push(name);
+    }
+  }
+  return out;
+}
+
+const UNREACHABLE_ERROR_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EPIPE",
+]);
+
+function isUnreachableError(err) {
+  if (!err) return false;
+  if (UNREACHABLE_ERROR_CODES.has(err.code)) return true;
+  return /timed out|econnrefused|enetunreach|ehostunreach|enotfound|socket hang up/i.test(String(err.message || ""));
+}
+
 function defaultReadCurrentSsid() {
   return new Promise((resolve) => {
     if (process.platform !== "win32") {
@@ -205,6 +241,41 @@ function defaultReadCurrentSsid() {
       (err, stdout) => {
         if (err) return resolve("");
         resolve(parseWindowsSsid(stdout));
+      }
+    );
+  });
+}
+
+function defaultScanAvailableSsids() {
+  return new Promise((resolve) => {
+    if (process.platform !== "win32") {
+      return resolve([]);
+    }
+    execFile(
+      "netsh",
+      ["wlan", "show", "networks"],
+      { timeout: 4000, windowsHide: true },
+      (err, stdout) => {
+        if (err) return resolve([]);
+        resolve(parseAvailableSsids(stdout));
+      }
+    );
+  });
+}
+
+function defaultConnectToSsid(targetSsid) {
+  return new Promise((resolve) => {
+    const clean = String(targetSsid || "").trim();
+    if (process.platform !== "win32" || !clean) {
+      return resolve(false);
+    }
+    // Uses the student's existing saved Windows Wi-Fi profile; safe execFile (no shell interpolation).
+    execFile(
+      "netsh",
+      ["wlan", "connect", `name=${clean}`],
+      { timeout: 5000, windowsHide: true },
+      (err) => {
+        resolve(!err);
       }
     );
   });
@@ -331,7 +402,11 @@ function createHostelAutoLogin({
   loginUrl = DEFAULT_LOGIN_URL,
   connectivityUrl = DEFAULT_CONNECTIVITY_URL,
   checkIntervalMs = CHECK_INTERVAL_MS,
+  recoveryIntervalMs = RECOVERY_INTERVAL_MS,
+  connectRetryThrottleMs = CONNECT_RETRY_THROTTLE_MS,
   readCurrentSsid = defaultReadCurrentSsid,
+  scanAvailableSsids = defaultScanAvailableSsids,
+  connectToSsid = defaultConnectToSsid,
   httpRequest = defaultHttpRequest,
   onStateChange = null,
   onNotify = null,
@@ -340,11 +415,14 @@ function createHostelAutoLogin({
 
   let persisted = loadPersisted();
   let timer = null;
+  let running = false;
   let suspended = false;
   let inFlight = false;
+  let lastConnectAttemptAt = 0;
+  let nextDelayMs = checkIntervalMs;
 
   // Runtime-only status (never stores password)
-  let status = persisted.enabled ? "Connected" : "Disabled"; // Disabled | Connected | Logging in | Failed
+  let status = persisted.enabled ? "Connected" : "Disabled"; // Disabled | Connected | Waiting for Wi-Fi | Logging in | Failed
   let lastLoginAt = persisted.lastLoginAt || null;
   let lastCheckAt = null;
   let lastError = null;
@@ -473,7 +551,7 @@ function createHostelAutoLogin({
     }
   }
 
-  async function performPortalLogin() {
+  async function performPortalLogin({ isManualTest = false } = {}) {
     if (!persisted.username || !persisted.encryptedPassword) {
       setStatus("Failed", "Enter your username and password in Settings first.");
       return { ok: false, error: lastError };
@@ -600,6 +678,12 @@ function createHostelAutoLogin({
         recordFailure(msg);
         return { ok: false, certificateError: true, error: lastError };
       }
+      if (!isManualTest && isUnreachableError(err)) {
+        // Router/portal may still be booting after a power cut — retry softly without locking out the password!
+        nextDelayMs = recoveryIntervalMs;
+        setStatus("Waiting for Wi-Fi", null);
+        return { ok: false, unreachable: true, error: "Portal unreachable yet; waiting for router." };
+      }
       recordFailure(`Could not reach portal: ${err.message || "Network error"}`);
       return { ok: false, error: lastError };
     } finally {
@@ -617,6 +701,7 @@ function createHostelAutoLogin({
       const conn = await checkInternetConnected();
       if (conn.connected) {
         failureCount = 0;
+        nextDelayMs = checkIntervalMs;
         if (status !== "Connected" || lastError !== null) {
           setStatus("Connected", null);
         } else {
@@ -627,21 +712,45 @@ function createHostelAutoLogin({
 
       currentSsid = String((await readCurrentSsid()) || "").trim();
       const allowedSsids = parseAllowedSsids(persisted.ssid);
+
+      if (!currentSsid) {
+        // Disconnected from Wi-Fi (e.g., power cut / router off): switch to fast 10s scan
+        // and reconnect via saved Windows profile as soon as a configured hostel SSID appears.
+        nextDelayMs = recoveryIntervalMs;
+        setStatus("Waiting for Wi-Fi", null);
+        if (allowedSsids.length > 0 && Date.now() - lastConnectAttemptAt >= connectRetryThrottleMs) {
+          const available = await scanAvailableSsids();
+          const matchedSsid = allowedSsids.find((s) => available.includes(s));
+          if (matchedSsid) {
+            lastConnectAttemptAt = Date.now();
+            await connectToSsid(matchedSsid);
+          }
+        }
+        return getState();
+      }
+
       if (!allowedSsids.includes(currentSsid)) {
-        // Not on any configured hostel Wi-Fi — do not send credentials to any other network!
+        // Connected to another Wi-Fi (e.g., Airtel / home router / hotspot) — stay calm at 60s and never touch credentials!
+        nextDelayMs = checkIntervalMs;
         emitState();
         return getState();
       }
 
       if (!persisted.username || !persisted.encryptedPassword) {
+        nextDelayMs = checkIntervalMs;
         setStatus("Failed", "Save your username and password to enable auto-login.");
         return getState();
       }
 
-      await performPortalLogin();
+      nextDelayMs = recoveryIntervalMs;
+      const loginRes = await performPortalLogin({ isManualTest: false });
+      if (loginRes?.ok) {
+        nextDelayMs = checkIntervalMs;
+      }
       return getState();
     } finally {
       inFlight = false;
+      scheduleNext(nextDelayMs);
     }
   }
 
@@ -665,7 +774,10 @@ function createHostelAutoLogin({
         return { ok: false, error: msg, state: getState() };
       }
 
-      const result = await performPortalLogin();
+      const result = await performPortalLogin({ isManualTest: true });
+      if (result?.ok) {
+        nextDelayMs = checkIntervalMs;
+      }
       return { ...result, state: getState() };
     } finally {
       inFlight = false;
@@ -772,25 +884,43 @@ function createHostelAutoLogin({
     return { ok: true, state: getState() };
   }
 
-  function start() {
-    stop();
-    if (!persisted.enabled || suspended) return;
-    timer = setInterval(() => {
+  function scheduleNext(delayMs) {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (!running || !persisted.enabled || suspended || pausedByFailures) {
+      return;
+    }
+    timer = setTimeout(() => {
+      timer = null;
       runCheckCycle().catch(() => {});
-    }, checkIntervalMs);
+    }, Math.max(500, Number(delayMs) || checkIntervalMs));
     if (typeof timer.unref === "function") timer.unref();
   }
 
+  function start() {
+    stop();
+    if (!persisted.enabled || suspended) return;
+    running = true;
+    // Quick initial check on startup / enable / resume (2s) instead of waiting a full 60s
+    scheduleNext(Math.min(2000, recoveryIntervalMs, checkIntervalMs));
+  }
+
   function stop() {
+    running = false;
     if (timer) {
-      clearInterval(timer);
+      clearTimeout(timer);
       timer = null;
     }
   }
 
   function pause() {
     suspended = true;
-    stop();
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
   }
 
   function resume() {
@@ -819,6 +949,8 @@ module.exports = {
   DEFAULT_LOGIN_URL,
   DEFAULT_CONNECTIVITY_URL,
   EXPECTED_CONNECTIVITY_TEXT,
+  CHECK_INTERVAL_MS,
+  RECOVERY_INTERVAL_MS,
   MAX_CONSECUTIVE_FAILURES,
   decodeJsLiteralToBytes,
   extractMikrotikChapChallenge,
@@ -826,8 +958,10 @@ module.exports = {
   extractHiddenFormFields,
   detectCaptcha,
   parseWindowsSsid,
+  parseAvailableSsids,
   parseAllowedSsids,
   validateLoginUrl,
   isTlsCertError,
+  isUnreachableError,
   createHostelAutoLogin,
 };

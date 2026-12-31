@@ -14,7 +14,9 @@ const {
   detectCaptcha,
   extractHiddenFormFields,
   extractMikrotikChapChallenge,
+  isUnreachableError,
   parseAllowedSsids,
+  parseAvailableSsids,
   parseWindowsSsid,
   validateLoginUrl,
 } = require("../electron/hostelAutoLogin.js");
@@ -434,6 +436,131 @@ async function runTests() {
       assert.equal(detected.ssid, "BOYS HOSTEL 3");
       await svc.runCheckCycle();
       assert.equal(posted, 1);
+      svc.stop();
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  // 6. Power-cut recovery: router off / unreachable does NOT trip 3-failure password lockout;
+  //    once Wi-Fi reappears, scans & connects cleanly (never touches Airtel/other Wi-Fi), then logs in!
+  assert.deepEqual(
+    parseAvailableSsids(`
+      SSID 1 : Airtel_Home_5G
+          BSSID 1 : aa:bb:cc:dd:ee:ff
+      SSID 2 : BOYS HOSTEL 2
+          BSSID 1 : c0:74:ad:aa:0e:62
+    `),
+    ["Airtel_Home_5G", "BOYS HOSTEL 2"]
+  );
+  assert.equal(isUnreachableError(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })), true);
+  assert.equal(isUnreachableError(new Error("Invalid username or password")), false);
+
+  await withTempDir(async (dir) => {
+    let powerOn = false;
+    let portalBooted = false;
+    let loggedIn = false;
+    let currentSsid = "";
+    const connectCalls = [];
+    let scanCalls = 0;
+
+    const { server, baseUrl } = await startServer((req, res) => {
+      if (req.url === "/connecttest.txt") {
+        if (loggedIn) {
+          res.writeHead(200);
+          res.end("Microsoft Connect Test");
+        } else {
+          res.writeHead(302, { Location: `${baseUrl}/login` });
+          res.end();
+        }
+        return;
+      }
+      if (req.url === "/login" && req.method === "GET") {
+        res.writeHead(200);
+        res.end('<form name="sendin" method="post"><input type="hidden" name="dst" value=""><input type="hidden" name="popup" value="true"></form>');
+        return;
+      }
+      if (req.url === "/login" && req.method === "POST") {
+        loggedIn = true;
+        res.writeHead(200);
+        res.end("<title>mikrotik hotspot > status</title>");
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    try {
+      const svc = createHostelAutoLogin({
+        dataDir: dir,
+        safeStorage: createMockSafeStorage(true),
+        ssid: "BOYS HOSTEL 2",
+        loginUrl: `${baseUrl}/login`,
+        connectivityUrl: `${baseUrl}/connecttest.txt`,
+        connectRetryThrottleMs: 0,
+        readCurrentSsid: async () => currentSsid,
+        scanAvailableSsids: async () => {
+          scanCalls += 1;
+          return powerOn ? ["Airtel_Home_5G", "BOYS HOSTEL 2"] : ["Airtel_Home_5G"];
+        },
+        connectToSsid: async (name) => {
+          connectCalls.push(name);
+          currentSsid = name;
+          return true;
+        },
+        httpRequest: async (opts) => {
+          if (!portalBooted && opts.url.includes("/login")) {
+            const err = new Error("connect ECONNREFUSED 10.11.100.1:80");
+            err.code = "ECONNREFUSED";
+            throw err;
+          }
+          // Delegate to real Node http for loopback mock portal
+          return new Promise((resolve, reject) => {
+            const u = new URL(opts.url);
+            const r = http.request(
+              { hostname: u.hostname, port: u.port, path: u.pathname, method: opts.method, headers: opts.headers },
+              (res) => {
+                let raw = "";
+                res.on("data", (c) => (raw += c));
+                res.on("end", () => resolve({ statusCode: res.statusCode, headers: res.headers, body: raw, cookies: [] }));
+              }
+            );
+            r.on("error", reject);
+            if (opts.body) r.write(opts.body);
+            r.end();
+          });
+        },
+      });
+
+      svc.saveConfig({ enabled: true, username: "harshit", password: "pw" });
+
+      // Phase A: Power out (no Wi-Fi at all) — scans, stays Waiting for Wi-Fi, does NOT connect to Airtel
+      await svc.runCheckCycle();
+      await svc.runCheckCycle();
+      assert.equal(svc.getState().status, "Waiting for Wi-Fi");
+      assert.equal(svc.getState().failureCount, 0);
+      assert.equal(svc.getState().pausedByFailures, false);
+      assert.deepEqual(connectCalls, []);
+      assert.equal(scanCalls, 2);
+
+      // Phase B: Power returns! Hostel Wi-Fi appears in scan -> auto-connects to BOYS HOSTEL 2
+      // Router still booting (ECONNREFUSED) across 4 cycles -> MUST NOT lock out password!
+      powerOn = true;
+      for (let i = 0; i < 4; i++) {
+        await svc.runCheckCycle();
+      }
+      assert.deepEqual(connectCalls, ["BOYS HOSTEL 2"]);
+      assert.equal(svc.getState().status, "Waiting for Wi-Fi");
+      assert.equal(svc.getState().failureCount, 0);
+      assert.equal(svc.getState().pausedByFailures, false);
+
+      // Phase C: Portal finishes booting -> automatically logs in and returns to Connected!
+      portalBooted = true;
+      await svc.runCheckCycle();
+      assert.equal(loggedIn, true);
+      assert.equal(svc.getState().status, "Connected");
+      assert.equal(svc.getState().failureCount, 0);
+      assert.ok(svc.getState().lastLoginAt);
       svc.stop();
     } finally {
       await closeServer(server);

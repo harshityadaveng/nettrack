@@ -3,7 +3,7 @@ import { Check, KeyRound, Play, Radio, ShieldCheck, Trash2, Wifi } from "lucide-
 
 function statusClass(status) {
   if (status === "Connected") return "st-conf-high";
-  if (status === "Logging in") return "st-conf-med";
+  if (status === "Logging in" || status === "Waiting for Wi-Fi") return "st-conf-med";
   if (status === "Failed") return "st-conf-low";
   return "";
 }
@@ -209,7 +209,8 @@ export default function HostelWifiCard({
         <div>
           <div className="rd-settings-row-title">Enable Auto-Login</div>
           <div className="rd-settings-row-desc">
-            Checks connectivity every 60s and posts only when disconnected on <span className="mono">{displaySsid}</span>.
+            Checks every 60s when online; scans every 10s when offline to reconnect &amp; log in after power cuts on{" "}
+            <span className="mono">{displaySsid}</span>.
           </div>
         </div>
         <label className="toggle-switch" style={!available ? { opacity: 0.5, cursor: "not-allowed" } : undefined}>

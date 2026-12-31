@@ -14,9 +14,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
   - Editable validated **Portal Login URL** (`http://` / `https://` only).
   - Supports MikroTik `sendin` **CHAP-MD5** challenge hashing (`hexMD5(...)`) with plain POST fallback when absent, preserves hidden form fields (`dst`, `popup`), and detects/stops on CAPTCHAs instead of bypassing them.
   - Off by default; encrypts credentials locally with Electron `safeStorage` (never stored or logged in plain text, never returned to the renderer).
-  - Polls `http://www.msftconnecttest.com/connecttest.txt` every 60s (paused during sleep/suspend, resumed on wake), logs in only when offline on a matching hostel SSID, stops after **3 consecutive failures** with a native Windows notification, and keeps TLS certificate verification strictly enabled.
-  - New **Settings → Monitoring → Hostel Wi-Fi** tab (`HostelWifiCard.jsx`) with status (`Disabled` / `Connected` / `Logging in` / `Failed`), last login time, failure counter, write-only password input, **Save settings**, **Test login now**, **Delete saved password**, and existing **Launch with Windows** toggle.
-  - Automated mock MikroTik portal & security test suite (`tests/hostel-auto-login.test.mjs`).
+  - Adaptive polling: checks `http://www.msftconnecttest.com/connecttest.txt` every **60s** when online, switches to a fast **10s** recovery scan (`netsh wlan show networks`) when offline to auto-reconnect via saved Windows profile (`netsh wlan connect`, throttled to 20s) once a configured hostel SSID reappears after a power cut, and checks within **2s** on startup/wake/enable.
+  - Power-cut safe retries: transient router-unreachable errors (`ECONNREFUSED`, timeouts, etc.) stay in **`Waiting for Wi-Fi`** without triggering the 3-failure password lockout; stops after **3 consecutive portal rejections** with a native Windows notification. Never disconnects other Wi-Fi networks (e.g., Airtel/home/hotspot) and keeps TLS certificate verification strictly enabled.
+  - New **Settings → Monitoring → Hostel Wi-Fi** tab (`HostelWifiCard.jsx`) with status (`Disabled` / `Connected` / `Waiting for Wi-Fi` / `Logging in` / `Failed`), last login time, failure counter, write-only password input, **Save settings**, **Test login now**, **Delete saved password**, and existing **Launch with Windows** toggle.
+  - Automated mock MikroTik portal, power-cut recovery & security test suite (`tests/hostel-auto-login.test.mjs`).
 
 ## [1.0.18-beta.3] — 2026-12-30 *(Beta Pre-Release)*
 
