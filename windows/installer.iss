@@ -6,7 +6,7 @@
 #define MyAppVersion "1.0.18-beta.4"
 #define MyAppPublisher "NetTrack"
 #define MyAppExeName "NetTrack.exe"
-#define MyAppIconName "NetTrack-icon-v107.ico"
+#define MyAppIconName "NetTrack-icon-v1018.ico"
 
 [Setup]
 AppId={{8D6B4F31-9C4A-4B21-A531-7F8B6D2E4101}
@@ -40,6 +40,7 @@ Name: "autostart"; Description: "Start NetTrack automatically in the background 
 [InstallDelete]
 Type: files; Name: "{app}\NetTrack.ico"
 Type: files; Name: "{app}\NetTrack-icon-v104.ico"
+Type: files; Name: "{app}\NetTrack-icon-v107.ico"
 
 [Files]
 Source: "..\electron\dist\win-unpacked\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

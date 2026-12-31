@@ -435,7 +435,7 @@ export default function Settings({
           )}
 
           <div className="settings-sidebar-footer" style={{ marginTop: 8 }}>
-            <img src="/favicon-64x64.png?v=2" alt="NetTrack" className="settings-footer-icon" />
+            <img src="/favicon-64x64.png?v=3" alt="NetTrack" className="settings-footer-icon" />
             <div className="settings-footer-meta">
               <div className="settings-footer-name">NetTrack</div>
               <div className="settings-footer-sub">v{appVersion} · Local-only</div>

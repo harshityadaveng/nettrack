@@ -150,7 +150,7 @@ export function FestiveBanner({ announcement, snowEnabled, onToggleSnow, onDismi
 
       <div className="ny-banner-content">
         <div className="ny-logo-box" aria-hidden="true">
-          <img src="/favicon-64x64.png?v=2" alt="" width={34} height={34} />
+          <img src="/favicon-64x64.png?v=3" alt="" width={34} height={34} />
         </div>
 
         <div className="ny-divider" aria-hidden="true" />
