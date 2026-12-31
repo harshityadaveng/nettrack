@@ -2184,6 +2184,23 @@ button.rd-kpi-card:hover {
   border-color: var(--border-strong);
 }
 
+.rd-inline-input {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 13.5px;
+  padding: 7px 10px;
+  outline: none;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.rd-inline-input:hover,
+.rd-inline-input:focus {
+  border-color: var(--border-strong);
+}
+
 /* Crisp pill toggle matching 06_settings.png */
 .toggle-switch {
   width: 48px;

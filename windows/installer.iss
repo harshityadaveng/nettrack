@@ -3,7 +3,7 @@
 ; with the exact same AppId and /SILENT Inno Setup flags.
 
 #define MyAppName "NetTrack"
-#define MyAppVersion "1.0.18-beta.3"
+#define MyAppVersion "1.0.18-beta.4"
 #define MyAppPublisher "NetTrack"
 #define MyAppExeName "NetTrack.exe"
 #define MyAppIconName "NetTrack-icon-v107.ico"

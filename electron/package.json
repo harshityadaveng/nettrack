@@ -1,7 +1,7 @@
 {
   "name": "nettrack-desktop",
   "productName": "NetTrack",
-  "version": "1.0.18-beta.3",
+  "version": "1.0.18-beta.4",
   "description": "NetTrack — Local Windows Network Data Monitor (Electron Desktop App)",
   "main": "main.js",
   "private": true,
@@ -41,6 +41,7 @@
       "updateCrypto.js",
       "smartUpdater.js",
       "majorUpdater.js",
+      "hostelAutoLogin.js",
       "package.json"
     ],
     "extraResources": [

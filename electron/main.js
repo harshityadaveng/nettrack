@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, nativeTheme, powerMonitor, session, shell } = require("electron");
+const { app, BrowserWindow, Menu, Notification, Tray, ipcMain, nativeImage, nativeTheme, powerMonitor, safeStorage, session, shell } = require("electron");
 const { spawn } = require("child_process");
 const http = require("http");
 const path = require("path");
@@ -6,6 +6,7 @@ const fs = require("fs");
 const { createWidgetManager } = require("./widget");
 const { createSmartUpdater } = require("./smartUpdater");
 const { createMajorUpdater } = require("./majorUpdater");
+const { createHostelAutoLogin } = require("./hostelAutoLogin");
 
 nativeTheme.themeSource = "dark";
 
@@ -21,6 +22,7 @@ let currentPollIntervalMs = 0;
 let widgetManager = null;
 let smartUpdater = null;
 let majorUpdater = null;
+let hostelAutoLogin = null;
 let isSystemSuspended = false;
 let isQuitting = false;
 let isInstallingUpdate = false;
@@ -645,6 +647,27 @@ ipcMain.handle("smart-update:major-install", async (event) => {
   return majorUpdater.installUpdate();
 });
 
+ipcMain.handle("hostel-login:get-state", (event) => {
+  if (!isMainSender(event) || !hostelAutoLogin) return null;
+  return hostelAutoLogin.getState();
+});
+ipcMain.handle("hostel-login:save-config", (event, patch) => {
+  if (!isMainSender(event) || !hostelAutoLogin) return null;
+  return hostelAutoLogin.saveConfig(patch);
+});
+ipcMain.handle("hostel-login:delete-password", (event) => {
+  if (!isMainSender(event) || !hostelAutoLogin) return null;
+  return hostelAutoLogin.deletePassword();
+});
+ipcMain.handle("hostel-login:test-now", async (event) => {
+  if (!isMainSender(event) || !hostelAutoLogin) return null;
+  return hostelAutoLogin.testLoginNow();
+});
+ipcMain.handle("hostel-login:detect-ssid", async (event) => {
+  if (!isMainSender(event) || !hostelAutoLogin) return null;
+  return hostelAutoLogin.detectCurrentSsid();
+});
+
 app.whenReady().then(async () => {
   // Always clear stale Chromium HTTP cache so UI updates show immediately after upgrading
   try {
@@ -727,6 +750,29 @@ app.whenReady().then(async () => {
     },
   });
 
+  hostelAutoLogin = createHostelAutoLogin({
+    dataDir: getDataDir(),
+    safeStorage,
+    onStateChange: (st) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("hostel-login:state-changed", st);
+      }
+    },
+    onNotify: ({ title, body }) => {
+      try {
+        if (Notification.isSupported()) {
+          new Notification({
+            title: title || "NetTrack — Hostel Wi-Fi",
+            body: body || "",
+            icon: getAssetPath("NetTrack.ico"),
+          }).show();
+        }
+      } catch {
+        // non-fatal notification error
+      }
+    },
+  });
+
   // Update docked taskbar widget colors immediately when Windows light/dark mode changes
   nativeTheme.on("updated", () => {
     widgetManager?.onSystemThemeChange?.();
@@ -736,12 +782,14 @@ app.whenReady().then(async () => {
   powerMonitor.on("suspend", () => {
     isSystemSuspended = true;
     smartUpdater?.pause();
+    hostelAutoLogin?.pause();
     widgetManager?.onSystemSuspend();
     syncPollTimer();
   });
   powerMonitor.on("resume", () => {
     isSystemSuspended = false;
     smartUpdater?.resume();
+    hostelAutoLogin?.resume();
     widgetManager?.onSystemResume();
     refreshTrayStats();
     syncPollTimer();
@@ -749,6 +797,7 @@ app.whenReady().then(async () => {
   powerMonitor.on("unlock-screen", () => {
     isSystemSuspended = false;
     smartUpdater?.resume();
+    hostelAutoLogin?.resume();
     widgetManager?.onSystemResume();
     refreshTrayStats();
     syncPollTimer();
@@ -795,6 +844,7 @@ app.whenReady().then(async () => {
   syncPollTimer();
   // Background update check starts 12s after launch so local app & monitoring start instantaneously
   smartUpdater.start();
+  hostelAutoLogin.start();
 });
 
 app.on("window-all-closed", (event) => {
@@ -807,6 +857,8 @@ app.on("window-all-closed", (event) => {
 app.on("before-quit", () => {
   isQuitting = true;
   smartUpdater?.stop();
+  hostelAutoLogin?.stop();
+  hostelAutoLogin = null;
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;

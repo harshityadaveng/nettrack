@@ -4,6 +4,7 @@ import { api } from "../services/api.js";
 import { formatBytes } from "../utils/format.js";
 import UpdateCard from "../components/UpdateCard.jsx";
 import WidgetSettingsCard from "../components/WidgetSettingsCard.jsx";
+import HostelWifiCard from "../components/HostelWifiCard.jsx";
 
 const WEEKLY_RECAP_KEY = "nettrack_weekly_recap_v1";
 
@@ -21,6 +22,7 @@ const SETTINGS_GROUPS = [
     items: [
       { id: "limits", label: "Data limits", keywords: "data limits cap daily monthly quota billing cycle allowance threshold milestones" },
       { id: "adapters", label: "Adapters", keywords: "adapters network wifi ethernet excluded interfaces" },
+      { id: "hostelwifi", label: "Hostel Wi-Fi", keywords: "hostel wifi captive portal auto login mikrotik boys hostel 2 password ssid safestorage" },
       { id: "speedtest", label: "Speed test", keywords: "speed test internet cloudflare ovh server duration repeats diagnostics history ping jitter" },
       { id: "apps", label: "App tracking", keywords: "applications per-app etw windows kernel network admin elevation tracking" },
       { id: "screentime", label: "Screen time", keywords: "screen time laptop active idle goal daily timeout foreground app hours reset export weekly recap" },
@@ -324,7 +326,7 @@ export default function Settings({
   };
 
   const unitMode = form.unit_mode || "decimal";
-  const appVersion = health?.version || "1.0.18-beta.3";
+  const appVersion = health?.version || "1.0.18-beta.4";
   const excludedAdapters = settings?.excluded_adapters || [];
   const currentGoalValue = Number(form.screen_time_daily_goal_hours ?? 0);
   const goalOptions = [0, 2, 4, 6, 8, 10, 12];
@@ -809,6 +811,14 @@ export default function Settings({
                 HTTPS probes cannot measure genuine ICMP packet loss, so NetTrack displays &ldquo;Not available&rdquo; honestly.
               </p>
             </section>
+          )}
+
+          {activeSection === "hostelwifi" && (
+            <HostelWifiCard
+              launchAtLogin={launchAtLogin}
+              onToggleLaunch={handleLaunchToggle}
+              canConfigureLaunch={Boolean(desktopBridge?.setLaunchWithWindows)}
+            />
           )}
 
           {activeSection === "apps" && (

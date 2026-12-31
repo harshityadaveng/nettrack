@@ -54,4 +54,16 @@ contextBridge.exposeInMainWorld("nettrackDesktop", {
     ipcRenderer.on("smart-update:notification", handler);
     return () => ipcRenderer.removeListener("smart-update:notification", handler);
   },
+  getHostelWifiState: () => ipcRenderer.invoke("hostel-login:get-state"),
+  saveHostelWifiConfig: (patch) =>
+    ipcRenderer.invoke("hostel-login:save-config", patch && typeof patch === "object" ? patch : {}),
+  deleteHostelWifiPassword: () => ipcRenderer.invoke("hostel-login:delete-password"),
+  testHostelWifiLogin: () => ipcRenderer.invoke("hostel-login:test-now"),
+  detectHostelWifiSsid: () => ipcRenderer.invoke("hostel-login:detect-ssid"),
+  onHostelWifiStateChanged: (callback) => {
+    if (typeof callback !== "function") return () => {};
+    const handler = (_event, state) => callback(state);
+    ipcRenderer.on("hostel-login:state-changed", handler);
+    return () => ipcRenderer.removeListener("hostel-login:state-changed", handler);
+  },
 });
