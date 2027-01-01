@@ -517,7 +517,9 @@ class AppMonitor:
         self.mode = "connections_only"
         self.session_app_bytes: dict[str, dict[str, Any]] = {}
         self.active_apps: list[dict[str, Any]] = []
-        self._proc_name_cache: dict[int, str] = {}
+        self._proc_name_cache: dict[int, tuple[str, float, float]] = {}
+        self._proc_cache_max = 1024
+        self._proc_cache_ttl = 300.0
         self._last_scan = 0.0
         self.last_error = ""
 
@@ -531,14 +533,31 @@ class AppMonitor:
             self.mode = "connections_only"
 
     def _resolve_process_name(self, pid: int) -> str:
+        now = time.monotonic()
         cached = self._proc_name_cache.get(pid)
-        if cached:
-            return cached
         try:
-            name = psutil.Process(pid).name()
+            proc = psutil.Process(pid)
+            create_time = float(proc.create_time())
+            if cached and cached[1] == create_time and (now - cached[2]) < self._proc_cache_ttl:
+                # Refresh LRU position
+                self._proc_name_cache.pop(pid, None)
+                self._proc_name_cache[pid] = (cached[0], create_time, cached[2])
+                return cached[0]
+            name = proc.name()
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            if cached and (now - cached[2]) < 30.0:
+                return cached[0]
+            create_time = -1.0
             name = f"pid-{pid}"
-        self._proc_name_cache[pid] = name
+        except Exception:
+            create_time = -1.0
+            name = f"pid-{pid}"
+
+        self._proc_name_cache.pop(pid, None)
+        self._proc_name_cache[pid] = (name, create_time, now)
+        while len(self._proc_name_cache) > self._proc_cache_max:
+            oldest_key = next(iter(self._proc_name_cache))
+            self._proc_name_cache.pop(oldest_key, None)
         return name
 
     def get_status_info(self) -> dict[str, Any]:

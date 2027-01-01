@@ -80,7 +80,7 @@ class BackgroundCollector:
     def stop(self) -> None:
         self._stop_event.set()
         if self._thread:
-            self._thread.join(timeout=3.0)
+            self._thread.join(timeout=5.0)
         self._flush_screen_time(dt.datetime.now(), force=True)
         self.apps.stop()
         logger.info("NetTrack background collector stopped.")
@@ -118,10 +118,12 @@ class BackgroundCollector:
 
         # Always sample so raw baselines advance and resuming never creates a fake spike
         snap = self.net.sample()
+        poll_interval_s = max(0.5, float(settings.get("poll_interval_ms", 1000)) / 1000.0)
         st_tick = self.screen_time.sample(
             paused=self.paused,
             enabled=bool(settings.get("screen_time_enabled", True)),
             idle_threshold_seconds=int(settings.get("screen_time_idle_seconds", 180)),
+            poll_interval_seconds=poll_interval_s,
         )
         if self.paused:
             self.apps.sample_and_collect_deltas()

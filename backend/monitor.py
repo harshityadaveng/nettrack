@@ -51,6 +51,22 @@ VIRTUAL_KEYWORDS = (
     "nordlynx",
     "tailscale",
     "zerotier",
+    "proton",
+    "mullvad",
+    "expressvpn",
+    "surfshark",
+    "cisco",
+    "anyconnect",
+    "fortinet",
+    "pangp",
+    "globalprotect",
+    "pulse",
+    "l2tp",
+    "pptp",
+    "ipsec",
+    "cloudflare warp",
+    "hamachi",
+    "radmin",
     "bluetooth",
     "kernel debug",
     "qos packet scheduler",
@@ -69,6 +85,10 @@ LINUX_VIRTUAL_PREFIXES = (
     "tun",
     "tap",
     "wg",
+    "ppp",
+    "pflog",
+    "tailscale",
+    "zt",
     "sit",
     "ip6",
     "gre",
@@ -78,7 +98,7 @@ LINUX_VIRTUAL_PREFIXES = (
 )
 
 WIFI_KEYWORDS = ("wi-fi", "wifi", "wireless", "wlan", "802.11", "airport", "centrino", "ax200", "ax201", "ax210", "ax211")
-ETH_KEYWORDS = ("ethernet", "realtek pcie", "intel(r) ethernet", "gigabit", "lan", "broadcom", "killer e")
+ETH_KEYWORDS = ("ethernet", "realtek pcie", "intel(r) ethernet", "gigabit", "broadcom", "killer e")
 
 
 def _windows_hidden_kwargs() -> dict[str, Any]:
@@ -284,7 +304,7 @@ class NetworkMonitor:
                 return "virtual", desc or "Virtual / filter adapter", True
             if "802.11" in media.lower() or any(k in combined for k in WIFI_KEYWORDS):
                 return "wifi", desc or "Wi-Fi Adapter", False
-            if "802.3" in media.lower() or any(k in combined for k in ETH_KEYWORDS):
+            if "802.3" in media.lower() or any(k in combined for k in ETH_KEYWORDS) or re.search(r"\blan\b", combined):
                 return "ethernet", desc or "Ethernet Adapter", False
             return "other", desc or "Network Adapter", False
 
@@ -303,7 +323,7 @@ class NetworkMonitor:
         sys_dir = Path("/sys/class/net") / name
         if (sys_dir / "wireless").exists() or (sys_dir / "phy80211").exists() or low.startswith(("wl", "wlan", "wlp")):
             return "wifi", "Wi-Fi Adapter", False
-        if low.startswith(("en", "eth", "em", "p")):
+        if re.match(r"^(?:en|eth|em)\w*$|^p\d+p\d+$", low):
             return "ethernet", "Ethernet Adapter", False
         return "other", "Network interface", False
 

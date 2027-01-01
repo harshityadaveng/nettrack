@@ -62,10 +62,27 @@ class _LASTINPUTINFO(ctypes.Structure):
     ]
 
 
+def _configure_win32_screentime_api(user32: Any, kernel32: Any = None) -> None:
+    """Declare exact 64-bit-safe argtypes and restype for Win32 screen time APIs."""
+    if hasattr(user32, "GetForegroundWindow"):
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+    if hasattr(user32, "GetWindowThreadProcessId"):
+        user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        user32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+    if hasattr(user32, "GetLastInputInfo"):
+        user32.GetLastInputInfo.argtypes = [ctypes.POINTER(_LASTINPUTINFO)]
+        user32.GetLastInputInfo.restype = ctypes.c_int32
+    if kernel32 is not None and hasattr(kernel32, "GetTickCount"):
+        kernel32.GetTickCount.argtypes = []
+        kernel32.GetTickCount.restype = ctypes.c_uint32
+
+
 def _query_windows_idle_seconds() -> float | None:
     try:
         user32 = ctypes.windll.user32  # type: ignore[attr-defined]
         kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        _configure_win32_screentime_api(user32, kernel32)
         lii = _LASTINPUTINFO()
         lii.cbSize = ctypes.sizeof(_LASTINPUTINFO)
         if not user32.GetLastInputInfo(ctypes.byref(lii)):
@@ -82,6 +99,7 @@ def _query_windows_idle_seconds() -> float | None:
 def _query_windows_foreground_pid() -> int | None:
     try:
         user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        _configure_win32_screentime_api(user32)
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
             return 0  # Desktop/lock screen/no active foreground window
@@ -221,6 +239,7 @@ class ScreenTimeMonitor:
         paused: bool = False,
         enabled: bool | None = None,
         idle_threshold_seconds: int | None = None,
+        poll_interval_seconds: float | None = None,
     ) -> ScreenTimeTick:
         if enabled is not None:
             self.enabled = bool(enabled)
@@ -234,8 +253,9 @@ class ScreenTimeMonitor:
         else:
             raw_dt = now - self._last_mono
             self._last_mono = now
+            max_delta = max(12.0, float(poll_interval_seconds) * 2.5) if poll_interval_seconds else max(12.0, MAX_TICK_DELTA_SECONDS)
             # Ignore huge gaps (sleep / hibernate / debugger pause) so asleep time is never counted
-            dt_sec = raw_dt if 0.0 < raw_dt <= MAX_TICK_DELTA_SECONDS else 0.0
+            dt_sec = raw_dt if 0.0 < raw_dt <= max_delta else 0.0
 
         if not self.enabled:
             self.current_state = "disabled"
