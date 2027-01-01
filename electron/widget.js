@@ -873,7 +873,7 @@ function createWidgetManager({
     });
 
     ipcMain.handle("widget:get-config", (event) => {
-      if (!isSenderAllowed(event)) return getConfig();
+      if (!isSenderAllowed(event)) return null;
       return getConfig();
     });
 
