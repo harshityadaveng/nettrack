@@ -77,14 +77,7 @@ export default function DataUsage({ live, settings, onNavigate }) {
   const upBytes = Number(totals.monthly?.tx || 0);
   const maxBar = Math.max(1, downBytes, upBytes);
 
-  const alertThreshold = useMemo(() => {
-    const unacked = live?.unacked_alerts || [];
-    const monthlyAlert = unacked.find((a) => a.period_type === "monthly");
-    if (monthlyAlert) return Number(monthlyAlert.threshold_pct);
-    const milestones = [50, 75, 90, 100];
-    const highestPassed = [...milestones].reverse().find((m) => monthlyPct >= m);
-    return highestPassed || Number(settings?.warning_pct ?? 80);
-  }, [live?.unacked_alerts, monthlyPct, settings?.warning_pct]);
+  const alertThreshold = Number(settings?.warning_pct ?? 80);
 
   const alertStatusText = useMemo(() => {
     if (monthlyLimit <= 0) return "No cap set";

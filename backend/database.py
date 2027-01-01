@@ -528,9 +528,10 @@ class NetTrackDatabase:
 
     def get_alerts(self, limit: int = 25, only_unacked: bool = False) -> list[dict[str, Any]]:
         where = "WHERE acknowledged = 0" if only_unacked else ""
+        order = "threshold_pct DESC, id DESC" if only_unacked else "id DESC"
         with self.lock:
             rows = self.conn.execute(
-                f"SELECT * FROM alerts {where} ORDER BY id DESC LIMIT ?", (limit,)
+                f"SELECT * FROM alerts {where} ORDER BY {order} LIMIT ?", (limit,)
             ).fetchall()
         return [dict(r) for r in rows]
 
@@ -539,6 +540,23 @@ class NetTrackDatabase:
             cur = self.conn.execute("UPDATE alerts SET acknowledged = 1 WHERE id = ?", (alert_id,))
             self.conn.commit()
             return cur.rowcount > 0
+
+    def auto_acknowledge_below_threshold(self, period_type: str, period_key: str, current_pct: float) -> int:
+        """Clear stale unacked alerts when a limit increase or reset puts usage back below threshold."""
+        with self.lock:
+            cur = self.conn.execute(
+                """
+                UPDATE alerts
+                SET acknowledged = 1
+                WHERE acknowledged = 0
+                  AND period_type = ?
+                  AND period_key = ?
+                  AND threshold_pct > ?
+                """,
+                (period_type, period_key, float(current_pct)),
+            )
+            self.conn.commit()
+            return int(cur.rowcount)
 
     def clear_alerts(self) -> None:
         with self.lock:

@@ -231,7 +231,7 @@ export default function Overview({ live, settings, onAckAlert, onNavigate, showS
       </header>
 
       {/* Restored from v1.0.17: dismissible threshold alerts */}
-      <AlertBanner alerts={live?.unacked_alerts || []} onAck={onAckAlert} />
+      <AlertBanner alerts={live?.unacked_alerts || []} live={live} onAck={onAckAlert} />
 
       {/* Top 3 summary cards (Beta.2 calm design preserved) */}
       <section className="rd-grid-3" aria-label="Today summary">
