@@ -61,9 +61,14 @@ class BatchABackendTests(unittest.TestCase):
         nm._probe_thread.start()
         nm._probe_event.set()
         try:
-            t0 = time.monotonic()
-            snap = nm.sample(check_internet=True)
-            elapsed = time.monotonic() - t0
+            with (
+                mock.patch.object(monitor.psutil, "net_io_counters", create=True, return_value={}),
+                mock.patch.object(monitor.psutil, "net_if_stats", create=True, return_value={}),
+                mock.patch.object(monitor.psutil, "net_if_addrs", create=True, return_value={}),
+            ):
+                t0 = time.monotonic()
+                snap = nm.sample(check_internet=True)
+                elapsed = time.monotonic() - t0
             self.assertLess(elapsed, 0.5, f"sample() blocked for {elapsed:.2f}s")
             self.assertIn("adapters", snap)
         finally:
@@ -92,6 +97,7 @@ class BatchABackendTests(unittest.TestCase):
             mock.patch.object(
                 monitor.psutil,
                 "net_io_counters",
+                create=True,
                 side_effect=[
                     {"eth0": _FakeIO(1000, 1000)},
                     {"eth0": _FakeIO(1000 + 10_000, 1000 + 5_000)},
@@ -99,8 +105,8 @@ class BatchABackendTests(unittest.TestCase):
                     {"eth0": _FakeIO(1000 + 10_000 + 10_000_000_000, 1000 + 5_000 + 2048)},
                 ],
             ),
-            mock.patch.object(monitor.psutil, "net_if_stats", return_value={"eth0": _FakeStat()}),
-            mock.patch.object(monitor.psutil, "net_if_addrs", return_value={"eth0": []}),
+            mock.patch.object(monitor.psutil, "net_if_stats", create=True, return_value={"eth0": _FakeStat()}),
+            mock.patch.object(monitor.psutil, "net_if_addrs", create=True, return_value={"eth0": []}),
         ):
             nm.sample(check_internet=False)
             snap_wake = nm.sample(check_internet=False)
