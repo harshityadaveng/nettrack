@@ -235,16 +235,25 @@ class NetTrackDatabase:
         return merged
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
-        current = self.get_settings()
-        for key, value in patch.items():
-            if key in DEFAULT_SETTINGS and value is not None:
-                current[key] = value
+        updates: list[tuple[str, str]] = []
         with self.lock:
-            self.conn.executemany(
-                "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
-                [(k, json.dumps(v)) for k, v in current.items()],
-            )
-            self.conn.commit()
+            rows = self.conn.execute("SELECT key, value FROM settings").fetchall()
+            current = dict(DEFAULT_SETTINGS)
+            for row in rows:
+                try:
+                    current[row["key"]] = json.loads(row["value"])
+                except json.JSONDecodeError:
+                    pass
+            for key, value in patch.items():
+                if key in DEFAULT_SETTINGS and value is not None:
+                    current[key] = value
+                    updates.append((key, json.dumps(value)))
+            if updates:
+                self.conn.executemany(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                    updates,
+                )
+                self.conn.commit()
         return current
 
     # ------------------------------------------------------------------

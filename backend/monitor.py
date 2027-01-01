@@ -121,12 +121,14 @@ def _run_cmd(cmd: list[str], timeout: float = 3.0) -> str:
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
             **_windows_hidden_kwargs(),
         )
         return proc.stdout if proc.returncode == 0 else ""
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         return ""
 
 

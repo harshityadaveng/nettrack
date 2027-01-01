@@ -39,6 +39,7 @@ class BackgroundCollector:
         self._lock = threading.RLock()
 
         self.started_at = dt.datetime.now()
+        self._started_mono = time.monotonic()
         self.session_rx = 0
         self.session_tx = 0
         self.peak_rx_bps = 0.0
@@ -111,13 +112,13 @@ class BackgroundCollector:
             self._stop_event.wait(max(0.1, interval - elapsed))
 
     def tick_once(self) -> None:
-        now = dt.datetime.now()
         settings = self.db.get_settings()
         allowed = set(self.allowed_types(settings))
         excluded = set(settings.get("excluded_adapters") or [])
 
         # Always sample so raw baselines advance and resuming never creates a fake spike
         snap = self.net.sample()
+        now = dt.datetime.now()
         poll_interval_s = max(0.5, float(settings.get("poll_interval_ms", 1000)) / 1000.0)
         st_tick = self.screen_time.sample(
             paused=self.paused,
@@ -342,6 +343,6 @@ class BackgroundCollector:
                     "today_active_seconds": st_today["active_seconds"] + pending_active,
                     "today_idle_seconds": st_today["idle_seconds"] + pending_idle,
                 },
-                "uptime_seconds": int((now - self.started_at).total_seconds()),
+                "uptime_seconds": max(0, int(time.monotonic() - self._started_mono)),
                 "updated_at": (self.last_updated or now).isoformat(timespec="seconds"),
             }
