@@ -12,18 +12,55 @@ function validateSpeedPayload(payload) {
   };
 }
 
+const VALID_WIDGET_MODES = new Set(["floating", "taskbar"]);
+const VALID_TASKBAR_THEMES = new Set(["auto", "dark", "light"]);
+const VALID_TASKBAR_EDGES = new Set(["bottom", "top", "left", "right"]);
+
+function clampNum(val, min, max, fallback) {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+
 function validateConfigPayload(payload) {
   if (!payload || typeof payload !== "object") {
-    return { width: 400, height: 68, locked: false, alwaysOnTop: true, resolvedTheme: null };
+    return {
+      mode: "floating",
+      width: 400,
+      height: 68,
+      locked: false,
+      alwaysOnTop: true,
+      theme: "apple-glass",
+      taskbarTheme: "auto",
+      taskbarIsDark: true,
+      taskbarWidth: 112,
+      taskbarEdge: "bottom",
+      resolvedTheme: null,
+    };
   }
   const w = Number(payload.width);
   const h = Number(payload.height);
+  const mode = VALID_WIDGET_MODES.has(payload.mode) ? payload.mode : "floating";
+  const taskbarTheme = VALID_TASKBAR_THEMES.has(payload.taskbarTheme) ? payload.taskbarTheme : "auto";
+  const taskbarEdge = VALID_TASKBAR_EDGES.has(payload.taskbarEdge) ? payload.taskbarEdge : "bottom";
   return {
-    width: Number.isFinite(w) && w >= 220 && w <= 700 ? Math.round(w) : 400,
-    height: Number.isFinite(h) && h >= 40 && h <= 120 ? Math.round(h) : 68,
+    mode,
+    width: Number.isFinite(w) && w >= 96 && w <= 700 ? Math.round(w) : 400,
+    height: Number.isFinite(h) && h >= 28 && h <= 120 ? Math.round(h) : 68,
     locked: Boolean(payload.locked),
     alwaysOnTop: payload.alwaysOnTop !== false,
     theme: typeof payload.theme === "string" ? payload.theme : "apple-glass",
+    taskbarTheme,
+    taskbarIsDark: payload.taskbarIsDark !== false,
+    taskbarWidth: Math.round(clampNum(payload.taskbarWidth, 96, 180, 112)),
+    taskbarEdge,
+    positionPreset: typeof payload.positionPreset === "string" ? payload.positionPreset : "bottom-left",
+    autoHide: Boolean(payload.autoHide),
+    refreshIntervalMs: Math.round(clampNum(payload.refreshIntervalMs, 500, 5000, 1000)),
+    transparency: Math.round(clampNum(payload.transparency, 0, 100, 35)),
+    blur: Math.round(clampNum(payload.blur, 0, 60, 20)),
+    cornerRadius: Math.round(clampNum(payload.cornerRadius, 0, 40, 22)),
+    showBorder: payload.showBorder !== false,
+    showShadow: payload.showShadow !== false,
     resolvedTheme: payload.resolvedTheme && typeof payload.resolvedTheme === "object" ? payload.resolvedTheme : null,
   };
 }
