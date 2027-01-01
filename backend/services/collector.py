@@ -78,11 +78,15 @@ class BackgroundCollector:
         self._thread.start()
         logger.info("NetTrack background collector started.")
 
+    def reconfigure_etw(self, enabled: bool) -> str:
+        return self.apps.reconfigure_etw(enabled)
+
     def stop(self) -> None:
         self._stop_event.set()
         if self._thread:
             self._thread.join(timeout=5.0)
         self._flush_screen_time(dt.datetime.now(), force=True)
+        self.net.stop()
         self.apps.stop()
         logger.info("NetTrack background collector stopped.")
 
@@ -116,8 +120,9 @@ class BackgroundCollector:
         allowed = set(self.allowed_types(settings))
         excluded = set(settings.get("excluded_adapters") or [])
 
-        # Always sample so raw baselines advance and resuming never creates a fake spike
-        snap = self.net.sample()
+        # Always sample so raw baselines advance and resuming never creates a fake spike.
+        # Skip outbound internet probes while paused.
+        snap = self.net.sample(check_internet=not self.paused)
         now = dt.datetime.now()
         poll_interval_s = max(0.5, float(settings.get("poll_interval_ms", 1000)) / 1000.0)
         st_tick = self.screen_time.sample(
@@ -127,7 +132,7 @@ class BackgroundCollector:
             poll_interval_seconds=poll_interval_s,
         )
         if self.paused:
-            self.apps.sample_and_collect_deltas()
+            self.apps.discard_deltas()
             self._flush_screen_time(now, force=True)
             with self._lock:
                 self.online = bool(snap["online"])

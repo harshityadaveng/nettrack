@@ -18,6 +18,7 @@ import platform
 import re
 import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,16 @@ from typing import Any
 import psutil
 
 logger = logging.getLogger("nettrack.monitor")
+
+
+def _mono_clock() -> float:
+    """Monotonic clock that keeps advancing during system suspend on Linux."""
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        try:
+            return time.clock_gettime(time.CLOCK_BOOTTIME)
+        except OSError:
+            pass
+    return time.monotonic()
 
 # Names/fragments that identify loopback, virtual, tunnel, or filter adapters
 VIRTUAL_KEYWORDS = (
@@ -229,7 +240,7 @@ def _fetch_windows_adapter_metadata() -> dict[str, dict[str, str]]:
 class NetworkMonitor:
     """Samples OS-level interface counters via psutil without double counting."""
 
-    def __init__(self) -> None:
+    def __init__(self, start_probe_thread: bool = True) -> None:
         self.system = platform.system().lower()
         self._last_meta_refresh = 0.0
         self._last_wlan_refresh = 0.0
@@ -241,52 +252,110 @@ class NetworkMonitor:
         self._macos_wifi_ports: set[str] = set()
         self._linux_ssid_cache: dict[str, str] = {}
 
-        # Per-adapter previous raw byte counters for delta calculation
-        self._prev_counters: dict[str, tuple[int, int, float]] = {}
+        # Per-adapter previous raw byte counters for delta calculation:
+        # (rx_raw, tx_raw, mono_t, wall_t)
+        self._prev_counters: dict[str, tuple[int, int, float, float]] = {}
         self.live_rates: dict[str, dict[str, float]] = {}
         self.latest_adapters: list[dict[str, Any]] = []
-        self._refresh_metadata(force=True)
+
+        # Background probe coordination so sample() never blocks on PowerShell/netsh/TCP
+        self._probe_lock = threading.Lock()
+        self._probe_stop = threading.Event()
+        self._probe_event = threading.Event()
+        self._want_conn_check = True
+        self._probe_thread: threading.Thread | None = None
+        if start_probe_thread:
+            self._probe_thread = threading.Thread(
+                target=self._probe_loop,
+                name="nettrack-net-probe",
+                daemon=True,
+            )
+            self._probe_thread.start()
+            self._probe_event.set()
+
+    def stop(self) -> None:
+        self._probe_stop.set()
+        self._probe_event.set()
+        if self._probe_thread and self._probe_thread.is_alive():
+            self._probe_thread.join(timeout=2.0)
+
+    def _probe_loop(self) -> None:
+        first = True
+        while not self._probe_stop.is_set():
+            self._probe_event.wait(timeout=5.0)
+            self._probe_event.clear()
+            if self._probe_stop.is_set():
+                return
+            try:
+                self._refresh_metadata(force=first)
+                if self._want_conn_check:
+                    self._check_internet(force=first)
+                first = False
+            except Exception as exc:
+                logger.debug("Background network probe error: %s", exc)
+
+    def _schedule_probes(self, check_internet: bool, now: float | None = None) -> None:
+        self._want_conn_check = check_internet
+        ts = _mono_clock() if now is None else now
+        meta_due = (ts - self._last_meta_refresh) >= (300.0 if self.system == "windows" else 30.0)
+        wlan_due = self.system == "windows" and (ts - self._last_wlan_refresh) >= 30.0
+        conn_due = check_internet and (ts - self._last_conn_check) >= 10.0
+        if meta_due or wlan_due or conn_due:
+            self._probe_event.set()
 
     def _refresh_metadata(self, force: bool = False) -> None:
-        now = time.monotonic()
+        now = _mono_clock()
         if self.system == "windows":
             # Adapter hardware descriptions rarely change — refresh every 5 minutes
             if force or (now - self._last_meta_refresh) >= 300.0:
                 self._last_meta_refresh = now
-                self._win_meta = _fetch_windows_adapter_metadata()
+                win_meta = _fetch_windows_adapter_metadata()
+                with self._probe_lock:
+                    self._win_meta = win_meta
             # Wi-Fi SSID / signal — refresh every 30 seconds (completely hidden, no console flash)
             if force or (now - self._last_wlan_refresh) >= 30.0:
                 self._last_wlan_refresh = now
-                self._win_wlan = _parse_windows_wlan_info()
+                win_wlan = _parse_windows_wlan_info()
+                with self._probe_lock:
+                    self._win_wlan = win_wlan
             return
         if not force and (now - self._last_meta_refresh) < 30.0:
             return
         self._last_meta_refresh = now
         if self.system == "darwin":
-            self._macos_wifi_ports = _parse_macos_wifi_ports()
+            ports = _parse_macos_wifi_ports()
+            with self._probe_lock:
+                self._macos_wifi_ports = ports
         elif self.system == "linux":
             net_dir = Path("/sys/class/net")
+            ssids: dict[str, str] = {}
             if net_dir.exists():
                 for child in net_dir.iterdir():
                     if (child / "wireless").exists() or (child / "phy80211").exists():
-                        self._linux_ssid_cache[child.name] = _parse_linux_ssid(child.name)
+                        ssids[child.name] = _parse_linux_ssid(child.name)
+            with self._probe_lock:
+                self._linux_ssid_cache = ssids
 
     def _check_internet(self, force: bool = False) -> tuple[bool, float | None]:
-        now = time.monotonic()
+        now = _mono_clock()
         if not force and (now - self._last_conn_check) < 10.0:
-            return self._internet_online, self._latency_ms
+            with self._probe_lock:
+                return self._internet_online, self._latency_ms
         self._last_conn_check = now
         for host, port in (("1.1.1.1", 443), ("8.8.8.8", 53)):
             t0 = time.perf_counter()
             try:
                 with socket.create_connection((host, port), timeout=1.5):
-                    self._latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-                    self._internet_online = True
-                    return True, self._latency_ms
+                    lat = round((time.perf_counter() - t0) * 1000.0, 1)
+                    with self._probe_lock:
+                        self._latency_ms = lat
+                        self._internet_online = True
+                    return True, lat
             except OSError:
                 continue
-        self._internet_online = False
-        self._latency_ms = None
+        with self._probe_lock:
+            self._internet_online = False
+            self._latency_ms = None
         return False, None
 
     def _classify_adapter(self, name: str) -> tuple[str, str, bool]:
@@ -297,7 +366,8 @@ class NetworkMonitor:
             return "loopback", "Loopback interface", True
 
         if self.system == "windows":
-            meta = self._win_meta.get(name, {})
+            with self._probe_lock:
+                meta = self._win_meta.get(name, {})
             desc = meta.get("description", "")
             media = meta.get("media_type", "")
             combined = f"{name} {desc} {media}".lower()
@@ -313,7 +383,9 @@ class NetworkMonitor:
         if self.system == "darwin":
             if any(k in low for k in ("utun", "awdl", "llw", "bridge", "gif", "stf", "anpi")):
                 return "virtual", "Virtual / system interface", True
-            if name in self._macos_wifi_ports:
+            with self._probe_lock:
+                is_wifi = name in self._macos_wifi_ports
+            if is_wifi:
                 return "wifi", "Wi-Fi Adapter", False
             if re.match(r"^en\d+$", low):
                 return "ethernet", "Ethernet / Thunderbolt", False
@@ -342,11 +414,16 @@ class NetworkMonitor:
                 return addr.address
         return None
 
-    def sample(self) -> dict[str, Any]:
-        """Take one snapshot from psutil and return deltas + live speeds."""
-        now = time.monotonic()
-        self._refresh_metadata()
-        online, latency_ms = self._check_internet()
+    def sample(self, check_internet: bool = True) -> dict[str, Any]:
+        """Take one non-blocking snapshot from psutil and return deltas + live speeds."""
+        now = _mono_clock()
+        wall_now = time.time()
+        self._schedule_probes(check_internet=check_internet, now=now)
+        with self._probe_lock:
+            online = self._internet_online
+            latency_ms = self._latency_ms
+            win_wlan = dict(self._win_wlan)
+            linux_ssid_cache = dict(self._linux_ssid_cache)
 
         try:
             counters = psutil.net_io_counters(pernic=True) or {}
@@ -387,20 +464,27 @@ class NetworkMonitor:
 
             prev = self._prev_counters.get(name)
             if prev is not None:
-                prev_rx, prev_tx, prev_t = prev
-                elapsed = max(0.15, now - prev_t)
+                prev_rx, prev_tx, prev_t = prev[0], prev[1], prev[2]
+                prev_wall = prev[3] if len(prev) > 3 else wall_now
+                mono_elapsed = max(0.0, now - prev_t)
+                wall_elapsed = max(0.0, wall_now - prev_wall)
+                # Detect suspend gap when wall clock jumped well ahead of monotonic clock
+                effective_elapsed = wall_elapsed if (wall_elapsed - mono_elapsed) > 5.0 else mono_elapsed
+                elapsed = max(0.15, effective_elapsed)
                 rx_delta = rx_raw - prev_rx if rx_raw >= prev_rx else rx_raw
                 tx_delta = tx_raw - prev_tx if tx_raw >= prev_tx else tx_raw
-                # Ignore impossible single-interval counter glitches (> 25 Gbps)
+                # Ignore impossible single-interval counter glitches (> 25 Gbps) per direction
                 max_bytes = int(25_000_000_000 / 8 * elapsed)
-                if rx_delta > max_bytes or tx_delta > max_bytes:
-                    logger.warning("Ignoring counter spike on %s (rx=%d, tx=%d)", name, rx_delta, tx_delta)
+                if rx_delta > max_bytes:
+                    logger.warning("Ignoring RX counter spike on %s (rx=%d, elapsed=%.2fs)", name, rx_delta, elapsed)
                     rx_delta = 0
+                if tx_delta > max_bytes:
+                    logger.warning("Ignoring TX counter spike on %s (tx=%d, elapsed=%.2fs)", name, tx_delta, elapsed)
                     tx_delta = 0
                 rx_bps = rx_delta / elapsed
                 tx_bps = tx_delta / elapsed
 
-            self._prev_counters[name] = (rx_raw, tx_raw, now)
+            self._prev_counters[name] = (rx_raw, tx_raw, now, wall_now)
             self.live_rates[name] = {"rx_bps": rx_bps, "tx_bps": tx_bps}
 
             ssid = None
@@ -408,12 +492,12 @@ class NetworkMonitor:
             radio_type = None
             if adapter_type == "wifi":
                 if self.system == "windows":
-                    if not self._win_wlan.get("adapter_name") or self._win_wlan.get("adapter_name") == name:
-                        ssid = self._win_wlan.get("ssid")
-                        signal = self._win_wlan.get("signal")
-                        radio_type = self._win_wlan.get("radio_type")
+                    if not win_wlan.get("adapter_name") or win_wlan.get("adapter_name") == name:
+                        ssid = win_wlan.get("ssid")
+                        signal = win_wlan.get("signal")
+                        radio_type = win_wlan.get("radio_type")
                 elif self.system == "linux":
-                    ssid = self._linux_ssid_cache.get(name) or None
+                    ssid = linux_ssid_cache.get(name) or None
 
             adapter_info = {
                 "name": name,

@@ -521,6 +521,7 @@ class AppMonitor:
         self._proc_cache_max = 1024
         self._proc_cache_ttl = 300.0
         self._last_scan = 0.0
+        self._etw_lock = threading.RLock()
         self.last_error = ""
 
         if etw_enabled:
@@ -531,6 +532,29 @@ class AppMonitor:
         else:
             self.etw.status_message = "ETW monitoring disabled in settings. Showing live connections only."
             self.mode = "connections_only"
+
+    def reconfigure_etw(self, enabled: bool) -> str:
+        """Start or stop ETW monitoring at runtime without restarting the backend."""
+        with self._etw_lock:
+            if enabled:
+                if self.etw.running and self.mode == "etw_measured":
+                    return self.mode
+                if self.etw.start():
+                    self.mode = "etw_measured"
+                else:
+                    self.mode = "connections_only"
+            else:
+                if self.etw.running:
+                    self.etw.stop()
+                self.etw.drain_deltas()
+                self.etw.status_message = "ETW monitoring disabled in settings. Showing live connections only."
+                self.mode = "connections_only"
+            return self.mode
+
+    def discard_deltas(self) -> None:
+        """Drain and discard queued ETW deltas while paused so they don't spike on resume."""
+        with self._etw_lock:
+            self.etw.drain_deltas()
 
     def _resolve_process_name(self, pid: int) -> str:
         now = time.monotonic()

@@ -495,6 +495,8 @@ def get_settings() -> dict:
 def update_settings(patch: SettingsUpdate) -> dict:
     data = patch.model_dump(exclude_none=True)
     updated = db.update_settings(data)
+    if "etw_enabled" in data:
+        collector.reconfigure_etw(bool(updated.get("etw_enabled", True)))
     return {"settings": updated, "live": collector.get_live_snapshot()}
 
 
