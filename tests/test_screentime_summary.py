@@ -47,10 +47,25 @@ class ScreenTimeSummaryTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
+        import logging
+
+        try:
+            cls.api_main.collector.stop()
+        except Exception:
+            pass
         try:
             cls.api_main.db.close()
         except Exception:
             pass
+        root_logger = logging.getLogger()
+        for handler in list(root_logger.handlers):
+            base = getattr(handler, "baseFilename", "")
+            if base and str(cls._tmp.name) in str(base):
+                root_logger.removeHandler(handler)
+                try:
+                    handler.close()
+                except Exception:
+                    pass
         if cls._orig is None:
             os.environ.pop("NETTRACK_DATA_DIR", None)
         else:
