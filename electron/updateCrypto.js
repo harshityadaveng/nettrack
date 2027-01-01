@@ -243,6 +243,8 @@ function validateCssSafety(cssText) {
     { re: /behavior\s*:/i, reason: "CSS behavior property is forbidden." },
     { re: /-moz-binding\s*:/i, reason: "CSS -moz-binding property is forbidden." },
     { re: /<\/?script/i, reason: "Script tags are forbidden inside CSS." },
+    { re: /<\/style/i, reason: "Style closing tags are forbidden inside CSS." },
+    { re: /\\[0-9a-f]{1,6}/i, reason: "CSS hex escapes are forbidden in hot updates." },
     { re: /url\s*\(\s*['"]?\s*(?:https?:)?\/\//i, reason: "External url() references are forbidden in CSS." },
   ];
   for (const rule of forbidden) {

@@ -174,6 +174,7 @@ function httpPostJson(urlPath, payload) {
         resolve(res.statusCode);
       }
     );
+    req.on("timeout", () => req.destroy(new Error("timeout")));
     req.on("error", reject);
     req.write(body);
     req.end();
@@ -412,9 +413,14 @@ function syncPollTimer() {
   pollTimer = setInterval(refreshTrayStats, desiredMs);
 }
 
+let refreshInFlight = false;
+
 async function refreshTrayStats() {
+  if (refreshInFlight || isSystemSuspended) return;
+  refreshInFlight = true;
   try {
     const live = await httpGetJson("/api/usage/live", 1800);
+    if (isSystemSuspended) return;
     // If the built-in updater launched the silent Inno Setup installer, quit cleanly WITHOUT /T!
     if (live?.update?.status === "installing") {
       isInstallingUpdate = true;
@@ -462,6 +468,8 @@ async function refreshTrayStats() {
   } catch {
     // Backend unavailable — show honest 0 B/s instead of stale or fabricated values
     widgetManager?.updateSpeed({ download_bps: 0, upload_bps: 0 });
+  } finally {
+    refreshInFlight = false;
   }
 }
 
@@ -682,6 +690,10 @@ app.whenReady().then(async () => {
     // non-fatal
   }
 
+  // Deny all unused browser permissions (camera, mic, geolocation, notifications, etc.)
+  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
+
   smartUpdater = createSmartUpdater({
     dataDir: getDataDir(),
     appVersion: app.getVersion(),
@@ -872,5 +884,13 @@ app.on("before-quit", () => {
   currentPollIntervalMs = 0;
   widgetManager?.destroy();
   widgetManager = null;
+  if (tray) {
+    try {
+      tray.destroy();
+    } catch {
+      // ignore teardown errors
+    }
+    tray = null;
+  }
   stopBackend();
 });

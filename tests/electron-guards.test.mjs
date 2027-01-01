@@ -76,4 +76,16 @@ assert.ok(winOpenMatch, "expected setWindowOpenHandler in main.js");
 assert.match(winOpenMatch[0], /return \{ action: "deny" \};/);
 assert.equal(winOpenMatch[0].includes("startsWith("), false);
 
+// 6. Verify NT-044 / NT-045 hardening in main.js, widget.js, updateCrypto.js
+assert.match(mainSrc, /setPermissionRequestHandler\([^)]*\)\s*=>\s*callback\(false\)\)/);
+assert.match(mainSrc, /setPermissionCheckHandler\(\(\)\s*=>\s*false\)/);
+assert.match(mainSrc, /let refreshInFlight = false;/);
+assert.match(mainSrc, /tray\.destroy\(\)/);
+assert.match(widgetSrc, /parsed\?\.x !== null/);
+
+const { validateCssSafety } = await import("../electron/updateCrypto.js");
+assert.equal(validateCssSafety("body{} </style><script>alert(1)</script>").ok, false);
+assert.equal(validateCssSafety("body { background: u\\72l(http://evil); }").ok, false);
+assert.equal(validateCssSafety("body { color: #fff; }").ok, true);
+
 console.log("ALL ELECTRON ORIGIN & IPC GUARD TESTS PASSED!");
