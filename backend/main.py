@@ -16,9 +16,10 @@ from pathlib import Path
 from typing import Literal
 
 import json
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from database import DEFAULT_DB_PATH, NetTrackDatabase, compute_billing_cycle
@@ -155,19 +156,53 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+_ACTIVE_PORT = str(os.environ.get("NETTRACK_PORT", "8000")).strip() or "8000"
+ALLOWED_LOCAL_ORIGINS = {
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+    f"http://127.0.0.1:{_ACTIVE_PORT}",
+    f"http://localhost:{_ACTIVE_PORT}",
+}
+
+# Defend against DNS rebinding attacks targeting localhost
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=["127.0.0.1", "localhost", "::1"],
+)
+
 # Restrict CORS strictly to local development / packaged localhost origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://127.0.0.1:5173",
-        "http://localhost:5173",
-        "http://127.0.0.1:8000",
-        "http://localhost:8000",
-    ],
+    allow_origins=sorted(ALLOWED_LOCAL_ORIGINS),
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
+
+
+@app.middleware("http")
+async def security_and_csrf_middleware(request: Request, call_next):
+    # Reject cross-origin state-changing requests (blocks simple-request CSRF & no-cors fetches)
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        origin = request.headers.get("origin")
+        fetch_site = (request.headers.get("sec-fetch-site") or "").lower()
+        if origin and origin not in ALLOWED_LOCAL_ORIGINS:
+            return JSONResponse(
+                {"detail": "Cross-origin state-changing requests are forbidden."},
+                status_code=403,
+            )
+        if fetch_site == "cross-site":
+            return JSONResponse(
+                {"detail": "Cross-site state-changing requests are forbidden."},
+                status_code=403,
+            )
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
 
 
 def _date_window(days: int) -> tuple[dt.date, dt.date]:
@@ -639,11 +674,14 @@ if FRONTEND_DIST.is_dir():
 
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str):
-        candidate = (FRONTEND_DIST / full_path).resolve()
-        if full_path and str(candidate).startswith(str(FRONTEND_DIST.resolve())) and candidate.is_file():
+        if full_path == "api" or full_path.startswith("api/"):
+            return JSONResponse({"detail": "API endpoint not found."}, status_code=404)
+        dist_root = FRONTEND_DIST.resolve()
+        candidate = (dist_root / full_path).resolve()
+        if full_path and candidate.is_relative_to(dist_root) and candidate.is_file():
             return FileResponse(str(candidate))
         return FileResponse(
-            str(FRONTEND_DIST / "index.html"),
+            str(dist_root / "index.html"),
             headers={
                 "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
                 "Pragma": "no-cache",
