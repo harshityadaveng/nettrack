@@ -70,6 +70,13 @@ export default function App() {
       setSettingsSection(options.section);
     }
     setActiveTab(next);
+    if (typeof window !== "undefined" && window.location.hash !== `#${next}`) {
+      try {
+        window.history.replaceState(null, "", `#${next}`);
+      } catch {
+        window.location.hash = next;
+      }
+    }
   }, []);
 
   const [live, setLive] = useState(null);

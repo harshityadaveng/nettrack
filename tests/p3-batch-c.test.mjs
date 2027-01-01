@@ -159,6 +159,33 @@ const { createSmartUpdater } = require("../electron/smartUpdater.js");
 
   const specSrc = fs.readFileSync(path.join(root, "windows/nettrack-backend.spec"), "utf8");
   assert.match(specSrc, /raise FileNotFoundError/);
+
+  // Applications.jsx: <1m formatting, stale response guard, consistent total_bytes
+  const appsSrc = fs.readFileSync(path.join(root, "frontend/src/pages/Applications.jsx"), "utf8");
+  const durFnMatch = appsSrc.match(/function formatShortDuration\(seconds\) \{[\s\S]*?\n\}/);
+  assert.ok(durFnMatch, "expected formatShortDuration in Applications.jsx");
+  const sbDur = vm.runInNewContext(`${durFnMatch[0]}\n({ formatShortDuration });`, { Math, Number });
+  assert.equal(sbDur.formatShortDuration(0), "—");
+  assert.equal(sbDur.formatShortDuration(2), "<1m");
+  assert.equal(sbDur.formatShortDuration(59), "<1m");
+  assert.equal(sbDur.formatShortDuration(120), "2m");
+  assert.equal(sbDur.formatShortDuration(3660), "1h 1m");
+  assert.match(appsSrc, /if \(seq !== reqSeqRef\.current\) return;/);
+  assert.equal(appsSrc.includes("Math.max(existing.total_bytes"), false);
+
+  // Network.jsx: unmount requests speedTestCancel when stream is open
+  const netSrc = fs.readFileSync(path.join(root, "frontend/src/pages/Network.jsx"), "utf8");
+  assert.match(netSrc, /api\.speedTestCancel\(\)\.catch\(\(\) => \{\}\);[\s\S]*sourceRef\.current\.close\(\);/);
+
+  // App.jsx: two-way hash sync
+  assert.match(appSrc, /window\.history\.replaceState\(null, "", `#\$\{next\}`\);/);
+
+  // ci.yml: covers beta-amoled and full Node + Python test suites
+  const ciSrc = fs.readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8");
+  assert.match(ciSrc, /beta-amoled/);
+  assert.match(ciSrc, /tests\/\*\.test\.mjs/);
+  assert.match(ciSrc, /tests\/test_\*\.py/);
+  assert.match(ciSrc, /requirements\.txt httpx/);
 }
 
 console.log("ALL P3 BATCH C TESTS PASSED!");

@@ -2,9 +2,9 @@ name: CI Checks
 
 on:
   push:
-    branches: [main, master, staging]
+    branches: [main, master, staging, beta-amoled]
   pull_request:
-    branches: [main, master, staging]
+    branches: [main, master, staging, beta-amoled]
 
 jobs:
   verify:
@@ -29,17 +29,33 @@ jobs:
           npm ci
           npm run build
 
-      - name: Syntax-check Electron main & preload scripts
+      - name: Syntax-check Electron & scripts
         run: |
-          for f in electron/*.js; do
+          for f in electron/*.js scripts/*.mjs; do
             node --check "$f"
           done
 
-      - name: Run smart-update & security tests
-        run: node tests/smart-update.test.mjs
+      - name: Run all Node test suites
+        run: |
+          for t in tests/*.test.mjs; do
+            echo "=== $t ==="
+            node "$t"
+          done
+
+      - name: Install Python backend & test dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r backend/requirements.txt httpx
 
       - name: Verify Python syntax
         run: python3 -m py_compile backend/*.py backend/services/*.py
+
+      - name: Run all Python unit tests (isolated per file)
+        run: |
+          for t in tests/test_*.py; do
+            echo "=== $t ==="
+            python3 -m unittest "$t" -v
+          done
 
       - name: Verify release version consistency
         run: |

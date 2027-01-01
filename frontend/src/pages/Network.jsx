@@ -130,6 +130,7 @@ export default function Network({ live, settings, onSettingsUpdated, onLiveUpdat
   useEffect(() => {
     return () => {
       if (sourceRef.current) {
+        api.speedTestCancel().catch(() => {});
         sourceRef.current.close();
         sourceRef.current = null;
       }
