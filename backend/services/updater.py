@@ -574,11 +574,11 @@ class AutoUpdater:
         if not launched:
             # Fallback: spawn completely detached with breakaway flags
             cmd = [
-                str(installer_path),
+                str(resolved_installer),
                 "/SILENT",
                 "/CLOSEAPPLICATIONS",
                 "/NORESTART",
-                f"/LOG={log_path}",
+                f"/LOG={safe_log_path}",
             ]
             flags = (
                 getattr(subprocess, "DETACHED_PROCESS", 0x00000008)

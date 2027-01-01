@@ -61,6 +61,8 @@ assert.match(
   /\{isSafeHttpUrl\(releaseUrl\) && \(\s*<a className="btn" href=\{releaseUrl\} target="_blank" rel="noopener noreferrer">/,
   "UpdateCard release link must be guarded by isSafeHttpUrl and include rel=\"noopener noreferrer\"",
 );
+assert.match(updateSrc, /const availableError = status === "available" \? \(info\?\.error \|\| major\?\.error \|\| null\) : null;/);
+assert.match(updateSrc, /disabled=\{busy \|\| Boolean\(availableError\)\}/);
 
 // NT-046 (Settings.jsx): finite clamping instead of || default
 const settingsSrc = read("frontend/src/pages/Settings.jsx");

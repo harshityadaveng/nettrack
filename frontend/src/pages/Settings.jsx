@@ -355,7 +355,7 @@ export default function Settings({
   };
 
   const unitMode = form.unit_mode || "decimal";
-  const appVersion = health?.version || "1.0.18-beta.4";
+  const appVersion = health?.version || "1.0.18-beta.5";
   const excludedAdapters = settings?.excluded_adapters || [];
   const currentGoalValue = Number(form.screen_time_daily_goal_hours ?? 0);
   const goalOptions = [0, 2, 4, 6, 8, 10, 12];
