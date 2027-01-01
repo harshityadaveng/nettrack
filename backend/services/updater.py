@@ -17,6 +17,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
@@ -27,6 +28,52 @@ logger = logging.getLogger("nettrack.updater")
 
 INSTALLER_ASSET_NAME = "NetTrack-Setup.exe"
 CHECK_CACHE_SECONDS = 600  # Check GitHub at most once per 10 minutes unless forced
+MAX_INSTALLER_BYTES = 250 * 1024 * 1024  # 250 MB safety cap
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+SEMVER_TAG_RE = re.compile(r"^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+ALLOWED_DOWNLOAD_HOSTS = frozenset(
+    {
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+    }
+)
+
+
+def _is_valid_sha256(value: Any) -> bool:
+    return isinstance(value, str) and bool(SHA256_HEX_RE.fullmatch(value.strip().lower()))
+
+
+def _validate_https_host(url: str, allowed_hosts: frozenset[str] | set[str]) -> str:
+    parsed = urllib.parse.urlparse(str(url or "").strip())
+    if parsed.scheme.lower() != "https":
+        raise ValueError("Refusing insecure non-HTTPS update URL.")
+    if parsed.username or parsed.password:
+        raise ValueError("Refusing update URL containing embedded credentials.")
+    host = (parsed.hostname or "").lower()
+    if host not in allowed_hosts:
+        raise ValueError(f"Refusing untrusted update host: {host or '(empty)'}")
+    return parsed.geturl()
+
+
+def _validate_release_url(url: Any) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        return RELEASES_PAGE_URL
+    try:
+        parsed = urllib.parse.urlparse(raw)
+        if (
+            parsed.scheme.lower() == "https"
+            and not parsed.username
+            and not parsed.password
+            and (parsed.hostname or "").lower() == "github.com"
+            and parsed.path.lower().startswith(f"/{GITHUB_REPO.lower()}/")
+        ):
+            return raw
+    except Exception:
+        pass
+    return RELEASES_PAGE_URL
 
 
 def parse_version(tag: str) -> tuple[int, int, int, tuple[int | str, ...]]:
@@ -100,6 +147,34 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _SafeGitHubRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow redirects only over HTTPS to official GitHub release hosts."""
+
+    def __init__(self, allowed_hosts: frozenset[str] = ALLOWED_DOWNLOAD_HOSTS) -> None:
+        super().__init__()
+        self.allowed_hosts = allowed_hosts
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_https_host(newurl, self.allowed_hosts)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_github_download(req: urllib.request.Request, timeout: float = 30.0):
+    opener = urllib.request.build_opener(_SafeGitHubRedirectHandler(ALLOWED_DOWNLOAD_HOSTS))
+    return opener.open(req, timeout=timeout)
+
+
+def _hash_file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
 class AutoUpdater:
     def __init__(self, data_dir: Path, on_before_install: Callable[[], None] | None = None) -> None:
         self.data_dir = Path(data_dir)
@@ -152,11 +227,19 @@ class AutoUpdater:
             else:
                 raise
 
-        match = re.search(r"/releases/tag/([^/?#]+)", location)
-        if not match:
-            raise ValueError("Could not determine latest release tag from GitHub redirect.")
+        parsed_loc = urllib.parse.urlparse(location)
+        expected_prefix = f"/{GITHUB_REPO.lower()}/releases/tag/"
+        if (
+            parsed_loc.scheme.lower() != "https"
+            or (parsed_loc.hostname or "").lower() != "github.com"
+            or not parsed_loc.path.lower().startswith(expected_prefix)
+        ):
+            raise ValueError("Unexpected redirect target while checking GitHub releases.")
 
-        tag = match.group(1)
+        tag = parsed_loc.path.split("/releases/tag/", 1)[1].split("/", 1)[0].strip()
+        if not SEMVER_TAG_RE.fullmatch(tag):
+            raise ValueError(f"Invalid release tag format from GitHub redirect: {tag!r}")
+
         asset_url = f"https://github.com/{GITHUB_REPO}/releases/download/{tag}/{INSTALLER_ASSET_NAME}"
         asset_size = 0
         try:
@@ -165,7 +248,7 @@ class AutoUpdater:
                 method="HEAD",
                 headers={"User-Agent": f"NetTrack/{APP_VERSION}"},
             )
-            with urllib.request.urlopen(head_req, timeout=6.0) as head_resp:
+            with _open_github_download(head_req, timeout=6.0) as head_resp:
                 asset_size = int(head_resp.headers.get("Content-Length") or 0)
         except Exception:
             pass
@@ -230,6 +313,14 @@ class AutoUpdater:
                     return dict(self._state)
 
         tag = str(release.get("tag_name") or "").strip()
+        if not SEMVER_TAG_RE.fullmatch(tag):
+            msg = f"Invalid release tag received: {tag!r}"
+            with self._lock:
+                self._state["status"] = "error"
+                self._state["error"] = msg
+                self._state["checked_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                return dict(self._state)
+
         latest_clean = tag.lstrip("vV") or APP_VERSION
         assets = release.get("assets") or []
         installer = next(
@@ -240,18 +331,28 @@ class AutoUpdater:
         if installer and isinstance(installer.get("digest"), str):
             digest = installer["digest"]
             if digest.lower().startswith("sha256:"):
-                sha256_expected = digest.split(":", 1)[1].strip().lower()
+                cand_sha = digest.split(":", 1)[1].strip().lower()
+                if _is_valid_sha256(cand_sha):
+                    sha256_expected = cand_sha
 
         newer = is_newer_version(tag, APP_VERSION)
+        safe_release_url = _validate_release_url(release.get("html_url"))
         with self._lock:
+            if self._state["status"] in ("downloading", "verifying", "installing"):
+                return dict(self._state)
             prev_ver = self._state.get("latest_version")
             stale_installer = (not newer) or (prev_ver != latest_clean)
+            err_msg = None
+            if newer and not installer:
+                err_msg = "Update found, but NetTrack-Setup.exe asset is missing."
+            elif newer and not sha256_expected:
+                err_msg = "Update found, but GitHub did not provide a SHA-256 digest; refusing unverified automatic download."
             self._state.update(
                 {
                     "status": "available" if newer else "up_to_date",
                     "latest_version": latest_clean,
                     "update_available": newer,
-                    "release_url": release.get("html_url") or RELEASES_PAGE_URL,
+                    "release_url": safe_release_url,
                     "release_notes": str(release.get("body") or "").strip()[:2500],
                     "asset_name": installer.get("name") if installer else None,
                     "asset_url": installer.get("browser_download_url") if installer else None,
@@ -259,30 +360,42 @@ class AutoUpdater:
                     "asset_sha256": sha256_expected,
                     "installer_path": None if stale_installer else self._state.get("installer_path"),
                     "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                    "error": None if (not newer or installer) else "Update found, but NetTrack-Setup.exe asset is missing.",
+                    "error": err_msg,
                 }
             )
             self._last_check_mono = time.monotonic()
             self._cached_check = dict(self._state)
             return dict(self._state)
 
-    def start_download(self) -> dict[str, Any]:
+    def start_download(self, _allow_check: bool = True) -> dict[str, Any]:
         """Start background download of the latest NetTrack-Setup.exe installer."""
         with self._lock:
             if self._state["status"] in ("downloading", "verifying", "installing"):
                 return dict(self._state)
             if not self._state["update_available"] or not self._state["asset_url"]:
-                # Trigger fresh check first
-                pass
+                need_check = _allow_check
             else:
+                need_check = False
                 url = str(self._state["asset_url"])
-                if not url.lower().startswith("https://"):
+                try:
+                    url = _validate_https_host(url, ALLOWED_DOWNLOAD_HOSTS)
+                except ValueError as exc:
                     self._state["status"] = "error"
-                    self._state["error"] = "Refusing insecure non-HTTPS update URL."
+                    self._state["error"] = str(exc)
+                    return dict(self._state)
+                expected_sha = self._state.get("asset_sha256")
+                if not _is_valid_sha256(expected_sha):
+                    self._state["status"] = "error"
+                    self._state["error"] = (
+                        "Refusing unverified update: missing valid SHA-256 digest from release metadata."
+                    )
                     return dict(self._state)
                 version = str(self._state["latest_version"] or "latest")
                 expected_size = int(self._state["asset_size"] or 0)
-                expected_sha = self._state["asset_sha256"]
+                if expected_size > MAX_INSTALLER_BYTES:
+                    self._state["status"] = "error"
+                    self._state["error"] = "Refusing update: installer exceeds maximum allowed size."
+                    return dict(self._state)
                 self._state.update(
                     {
                         "status": "downloading",
@@ -295,17 +408,19 @@ class AutoUpdater:
                 )
                 thread = threading.Thread(
                     target=self._download_worker,
-                    args=(url, version, expected_size, expected_sha),
+                    args=(url, version, expected_size, str(expected_sha).lower()),
                     name="nettrack-update-dl",
                     daemon=True,
                 )
                 thread.start()
                 return dict(self._state)
 
+        if not need_check:
+            return self.get_status()
         status = self.check_for_updates(force=True)
         if not status.get("update_available") or not status.get("asset_url"):
             return status
-        return self.start_download()
+        return self.start_download(_allow_check=False)
 
     def _download_worker(
         self,
@@ -320,10 +435,18 @@ class AutoUpdater:
         part = dest.with_suffix(".exe.part")
         hasher = hashlib.sha256()
 
-        req = urllib.request.Request(url, headers={"User-Agent": f"NetTrack/{APP_VERSION}"})
         try:
-            with urllib.request.urlopen(req, timeout=30.0) as resp:
+            url = _validate_https_host(url, ALLOWED_DOWNLOAD_HOSTS)
+            if not _is_valid_sha256(expected_sha):
+                raise ValueError("Missing valid SHA-256 digest; refusing unverified installer download.")
+            if expected_size > MAX_INSTALLER_BYTES:
+                raise ValueError("Installer exceeds maximum allowed download size.")
+
+            req = urllib.request.Request(url, headers={"User-Agent": f"NetTrack/{APP_VERSION}"})
+            with _open_github_download(req, timeout=30.0) as resp:
                 header_len = int(resp.headers.get("Content-Length") or 0)
+                if header_len > MAX_INSTALLER_BYTES:
+                    raise ValueError("Installer exceeds maximum allowed download size.")
                 total = header_len or expected_size
                 downloaded = 0
                 with part.open("wb") as fh:
@@ -331,9 +454,11 @@ class AutoUpdater:
                         chunk = resp.read(65536)
                         if not chunk:
                             break
+                        downloaded += len(chunk)
+                        if downloaded > MAX_INSTALLER_BYTES:
+                            raise ValueError("Installer download exceeded maximum allowed size.")
                         fh.write(chunk)
                         hasher.update(chunk)
-                        downloaded += len(chunk)
                         pct = round((downloaded / total) * 100.0, 1) if total > 0 else 0.0
                         with self._lock:
                             self._state["downloaded_bytes"] = downloaded
@@ -355,11 +480,10 @@ class AutoUpdater:
                 part.unlink(missing_ok=True)
                 raise ValueError("Downloaded installer size does not match release metadata. Please retry.")
 
-            if expected_sha:
-                actual_sha = hasher.hexdigest().lower()
-                if actual_sha != expected_sha.lower():
-                    part.unlink(missing_ok=True)
-                    raise ValueError("Downloaded installer failed SHA-256 verification. Please retry.")
+            actual_sha = hasher.hexdigest().lower()
+            if actual_sha != str(expected_sha).strip().lower():
+                part.unlink(missing_ok=True)
+                raise ValueError("Downloaded installer failed SHA-256 verification. Please retry.")
 
             part.replace(dest)
             with self._lock:
@@ -379,9 +503,37 @@ class AutoUpdater:
         """Launch the verified Inno Setup installer silently and exit this instance."""
         with self._lock:
             installer_path = self._state.get("installer_path")
+            expected_sha = self._state.get("asset_sha256")
+            latest_version = str(self._state.get("latest_version") or "")
             if not installer_path or not Path(installer_path).is_file():
                 self._state["status"] = "error"
                 self._state["error"] = "Installer file not ready yet. Please download the update first."
+                return dict(self._state)
+
+            # Re-verify path containment, non-downgrade, and SHA-256 right before execution (TOCTOU defense)
+            resolved_installer = Path(installer_path).resolve()
+            resolved_updates_dir = self.updates_dir.resolve()
+            if not resolved_installer.is_relative_to(resolved_updates_dir):
+                self._state["status"] = "error"
+                self._state["error"] = "Refusing installer path outside updates directory."
+                return dict(self._state)
+
+            if not latest_version or not is_newer_version(latest_version, APP_VERSION):
+                self._state["status"] = "error"
+                self._state["error"] = "Refusing downgrade or invalid target version."
+                return dict(self._state)
+
+            if not _is_valid_sha256(expected_sha):
+                self._state["status"] = "error"
+                self._state["error"] = "Refusing unverified installer: missing SHA-256 digest."
+                return dict(self._state)
+
+            actual_sha = _hash_file_sha256(resolved_installer)
+            if actual_sha != str(expected_sha).strip().lower():
+                resolved_installer.unlink(missing_ok=True)
+                self._state["installer_path"] = None
+                self._state["status"] = "error"
+                self._state["error"] = "Installer failed SHA-256 re-verification before install."
                 return dict(self._state)
 
             if os.name != "nt":
@@ -393,12 +545,11 @@ class AutoUpdater:
             self._state["error"] = None
 
         log_path = self.data_dir / "update-install.log"
+        safe_log_path = str(log_path).replace('"', "")
         # Do NOT pass /RESTARTAPPLICATIONS because installer.iss [Run] launches NetTrack cleanly
         # after copying files. Use ShellExecuteW so the installer runs outside nettrack-backend.exe's
         # process tree (preventing taskkill /T from killing the installer mid-update) and handles UAC cleanly.
-        args_str = (
-            f'/SILENT /CLOSEAPPLICATIONS /NORESTART /LOG="{log_path}"'
-        )
+        args_str = f'/SILENT /CLOSEAPPLICATIONS /NORESTART /LOG="{safe_log_path}"'
         launched = False
         launch_error = None
 
@@ -408,7 +559,7 @@ class AutoUpdater:
             res = ctypes.windll.shell32.ShellExecuteW(
                 None,
                 "open",
-                str(installer_path),
+                str(resolved_installer),
                 args_str,
                 str(self.updates_dir),
                 1,  # SW_SHOWNORMAL so user sees silent progress bar & UAC prompt if needed
