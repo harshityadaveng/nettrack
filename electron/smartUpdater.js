@@ -340,9 +340,38 @@ function createSmartUpdater({
   function getActiveAssetDataUrl(relPath) {
     const pCheck = validateSafeRelativePath(relPath);
     if (!pCheck.ok || !pCheck.path.startsWith("assets/")) return null;
+    const manifestPath = path.join(currentDir, "manifest.json");
+    if (!fs.existsSync(manifestPath)) return null;
+    const manifest = readJsonSafe(manifestPath);
+    if (!manifest || !isVersionCompatible(appVersion, manifest.minAppVersion, manifest.compatibleAppVersions)) {
+      return null;
+    }
+    if (!verifyEd25519Signature(manifest, publicKeyPem).ok) {
+      return null;
+    }
+    const entry = (manifest.files || []).find((f) => {
+      const fp = validateSafeRelativePath(f?.path);
+      return fp.ok && fp.path === pCheck.path;
+    });
+    if (!entry) return null;
+
     const fullPath = path.join(currentDir, pCheck.path);
     if (!fullPath.startsWith(currentDir + path.sep) || !fs.existsSync(fullPath)) return null;
-    const buf = fs.readFileSync(fullPath);
+    let realRoot;
+    let realFile;
+    try {
+      realRoot = fs.realpathSync(currentDir);
+      realFile = fs.realpathSync(fullPath);
+    } catch {
+      return null;
+    }
+    if (!realFile.startsWith(realRoot + path.sep)) return null;
+    const stat = fs.statSync(realFile);
+    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return null;
+
+    const buf = fs.readFileSync(realFile);
+    if (sha256Hex(buf) !== String(entry.sha256 || "").toLowerCase()) return null;
+
     const mimeMap = {
       ".svg": "image/svg+xml",
       ".png": "image/png",
@@ -684,7 +713,10 @@ function createSmartUpdater({
   }
 
   function syncSchedule() {
-    clearTimers();
+    if (periodicTimer) {
+      clearInterval(periodicTimer);
+      periodicTimer = null;
+    }
     if (!state.preferences.autoCheckUpdates) return;
     periodicTimer = setInterval(() => {
       checkForUpdates({ manual: false }).catch(() => {});
