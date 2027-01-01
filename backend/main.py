@@ -412,6 +412,9 @@ def get_screentime_summary(
         anchor = dt.date.fromisoformat(date) if date else dt.date.today()
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
+    max_anchor = dt.date.today() + dt.timedelta(days=1)
+    if anchor < dt.date(2000, 1, 1) or anchor > max_anchor:
+        raise HTTPException(status_code=400, detail="Date out of supported range.")
 
     if range == "7d":
         start = anchor - dt.timedelta(days=6)
@@ -429,12 +432,10 @@ def get_screentime_summary(
     daily = db.get_screen_time_daily(start, anchor)
     apps = db.get_screen_time_apps(start.isoformat(), anchor.isoformat())
 
-    active_days = max(1, totals["active_days"]) if totals["active_seconds"] > 0 else 0
-    daily_avg_seconds = int(totals["active_seconds"] / active_days) if active_days > 0 else 0
     goal_hours = float(settings.get("screen_time_daily_goal_hours", 0.0) or 0.0)
-    goal_seconds = int(goal_hours * 3600)
+    goal_seconds = round(goal_hours * 3600)
     today_tot = db.get_screen_time_totals(anchor, anchor) if range != "today" else totals
-    goal_pct = round((today_tot["active_seconds"] / goal_seconds) * 100.0, 2) if goal_seconds > 0 else 0.0
+    today_active = int(today_tot["active_seconds"])
 
     # Include un-flushed in-memory seconds when viewing today so the live view stays smooth
     status = collector.screen_time.get_status_info()
@@ -449,9 +450,13 @@ def get_screentime_summary(
                 "idle_seconds": totals["idle_seconds"] + pending_idle,
                 "total_seconds": totals["total_seconds"] + pending_active + pending_idle,
             }
-            if goal_seconds > 0:
-                base_today_act = today_tot["active_seconds"] + pending_active
-                goal_pct = round((base_today_act / goal_seconds) * 100.0, 2)
+            today_active += pending_active
+
+    active_days = max(1, totals["active_days"]) if totals["active_seconds"] > 0 else 0
+    daily_avg_seconds = int(totals["active_seconds"] / active_days) if active_days > 0 else 0
+    goal_pct = round((today_active / goal_seconds) * 100.0, 2) if goal_seconds > 0 else 0.0
+    goal_remaining = max(0, goal_seconds - today_active) if goal_seconds > 0 else 0
+    goal_over = max(0, today_active - goal_seconds) if goal_seconds > 0 else 0
 
     return {
         "range": range,
@@ -460,12 +465,24 @@ def get_screentime_summary(
         "end": anchor.isoformat(),
         "span_days": span_days,
         "status": status,
+        "today_goal": {
+            "active_seconds": today_active,
+            "goal_seconds": goal_seconds,
+            "goal_hours": goal_hours,
+            "pct": goal_pct,
+            "remaining_seconds": goal_remaining,
+            "over_seconds": goal_over,
+        },
         "totals": {
             **totals,
+            "active_days": active_days,
             "daily_avg_seconds": daily_avg_seconds,
             "daily_goal_seconds": goal_seconds,
             "daily_goal_hours": goal_hours,
+            "today_active_seconds": today_active,
             "goal_pct": goal_pct,
+            "goal_remaining_seconds": goal_remaining,
+            "goal_over_seconds": goal_over,
         },
         "hourly": hourly,
         "daily": daily,

@@ -102,13 +102,25 @@ export default function ScreenTime({ settings }) {
   };
   const weekTotals = weekData?.totals || { daily_avg_seconds: 0 };
 
-  const goalHours = Number(totals.daily_goal_hours || settings?.screen_time_daily_goal_hours || 0);
-  const goalSeconds = Number(totals.daily_goal_seconds || Math.round(goalHours * 3600));
+  const todayGoal = rangeData?.today_goal;
+  const goalHours = Number(todayGoal?.goal_hours ?? totals.daily_goal_hours ?? settings?.screen_time_daily_goal_hours ?? 0);
+  const goalSeconds = Number(todayGoal?.goal_seconds ?? totals.daily_goal_seconds ?? Math.round(goalHours * 3600));
   const activeSec = Number(totals.active_seconds || 0);
   const idleSec = Number(totals.idle_seconds || 0);
+  const todayActiveSec = Number(todayGoal?.active_seconds ?? (range === "today" ? activeSec : 0));
 
-  const remainingSeconds = goalSeconds > 0 ? Math.max(0, goalSeconds - activeSec) : 0;
-  const overSeconds = goalSeconds > 0 && activeSec > goalSeconds ? activeSec - goalSeconds : 0;
+  const remainingSeconds =
+    todayGoal?.remaining_seconds != null
+      ? Number(todayGoal.remaining_seconds)
+      : goalSeconds > 0
+        ? Math.max(0, goalSeconds - todayActiveSec)
+        : 0;
+  const overSeconds =
+    todayGoal?.over_seconds != null
+      ? Number(todayGoal.over_seconds)
+      : goalSeconds > 0 && todayActiveSec > goalSeconds
+        ? todayActiveSec - goalSeconds
+        : 0;
   const rangeLabel = range === "today" ? "today" : range === "7d" ? "last 7 days" : "last 30 days";
   const csvDays = range === "7d" ? 7 : range === "30d" ? 30 : 1;
   const badge = stateBadge(status);
