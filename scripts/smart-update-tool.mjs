@@ -144,7 +144,7 @@ function cmdPack(args) {
     packageUrl: `${baseUrl}/manifest.json`,
     packageHash,
     releaseNotes: String(args.notes || ""),
-    requiresRestart: Boolean(args["requires-restart"]),
+    requiresRestart: !["false", "0", "no"].includes(String(args["requires-restart"] ?? "").trim().toLowerCase()) && Boolean(args["requires-restart"]),
     publishedAt: new Date().toISOString(),
     files: manifestFiles,
   };

@@ -699,6 +699,21 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
 
+  if (app.isPackaged) {
+    const prodCsp = `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ${DASHBOARD_ORIGIN}; object-src 'none'; base-uri 'self'; frame-ancestors 'none';`;
+    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+      if (isDashboardUrl(details.url)) {
+        const headers = { ...(details.responseHeaders || {}) };
+        for (const k of Object.keys(headers)) {
+          if (k.toLowerCase() === "content-security-policy") delete headers[k];
+        }
+        headers["Content-Security-Policy"] = [prodCsp];
+        return callback({ responseHeaders: headers });
+      }
+      return callback({ responseHeaders: details.responseHeaders });
+    });
+  }
+
   smartUpdater = createSmartUpdater({
     dataDir: getDataDir(),
     appVersion: app.getVersion(),

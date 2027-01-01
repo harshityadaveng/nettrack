@@ -9,7 +9,7 @@ const {
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 const UPDATE_ID_RE = /^[A-Za-z0-9._-]{3,80}$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
-const BASE64_RE = /^[A-Za-z0-9+/=_-]{16,512}$/;
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SAFE_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$/;
 const ALLOWED_EXTENSIONS = new Set([".css", ".json", ".svg", ".png", ".jpg", ".jpeg", ".webp"]);
 const ALLOWED_FEATURE_FLAGS = new Set([
@@ -87,8 +87,8 @@ function verifyEd25519Signature(manifest, publicKeyPem) {
   if (!isPublicKeyConfigured(publicKeyPem)) {
     return { ok: false, reason: "Signing public key is not configured." };
   }
-  const sig = manifest?.signature;
-  if (typeof sig !== "string" || !BASE64_RE.test(sig.trim())) {
+  const sig = typeof manifest?.signature === "string" ? manifest.signature.trim() : "";
+  if (sig.length < 16 || sig.length > 512 || sig.length % 4 !== 0 || !BASE64_RE.test(sig)) {
     return { ok: false, reason: "Missing or malformed digital signature." };
   }
   try {
@@ -223,6 +223,10 @@ function validateSafeRelativePath(relPath) {
   const segments = raw.split("/");
   if (segments.some((s) => !s || s === "." || s === "..")) {
     return { ok: false, reason: `Path traversal rejected: ${relPath}` };
+  }
+  const winReserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+  if (segments.some((s) => winReserved.test(s))) {
+    return { ok: false, reason: `Reserved filename rejected: ${relPath}` };
   }
   const normalized = path.posix.normalize(raw);
   const ext = path.posix.extname(normalized).toLowerCase();

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Download, ExternalLink, FolderOpen, Minimize2, Search, Trash2, X } from "lucide-react";
 import { api } from "../services/api.js";
 import { formatBytes } from "../utils/format.js";
@@ -189,9 +189,18 @@ export default function Settings({
 
   const update = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));
 
+  const noticeTimerRef = useRef(null);
+  useEffect(() => () => {
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+  }, []);
+
   const showNotice = (msg) => {
     setSavedMsg(msg);
-    setTimeout(() => setSavedMsg(""), 2600);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => {
+      noticeTimerRef.current = null;
+      setSavedMsg("");
+    }, 2600);
   };
 
   const dirtyFields = useMemo(() => {

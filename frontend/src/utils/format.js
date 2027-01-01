@@ -9,9 +9,14 @@ export function formatBytes(bytes, unitMode = "decimal", decimals = 2) {
   const num = Number(bytes);
   if (!Number.isFinite(num) || num <= 0) return "0 B";
   const { base, labels } = unitConfig(unitMode);
-  const idx = Math.max(0, Math.min(labels.length - 1, Math.floor(Math.log(num) / Math.log(base))));
-  const scaled = num / Math.pow(base, idx);
-  const digits = idx === 0 ? 0 : scaled >= 100 ? 1 : decimals;
+  let idx = Math.max(0, Math.min(labels.length - 1, Math.floor(Math.log(num) / Math.log(base))));
+  let scaled = num / Math.pow(base, idx);
+  let digits = idx === 0 ? 0 : scaled >= 100 ? 1 : decimals;
+  if (idx < labels.length - 1 && Number(scaled.toFixed(digits)) >= base) {
+    idx += 1;
+    scaled = num / Math.pow(base, idx);
+    digits = scaled >= 100 ? 1 : decimals;
+  }
   return `${scaled.toFixed(digits)} ${labels[idx]}`;
 }
 

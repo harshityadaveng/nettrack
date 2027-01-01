@@ -45,6 +45,7 @@ function defaultState() {
     lastSuccessfulCheckAt: null,
     pendingMajorUpdate: null,
     pendingMinorUpdate: null,
+    skippedUpdateIds: [],
     history: [],
   };
 }
@@ -185,6 +186,9 @@ function createSmartUpdater({
         typeof raw.lastSuccessfulCheckAt === "string" ? raw.lastSuccessfulCheckAt : null,
       pendingMajorUpdate: raw.pendingMajorUpdate || null,
       pendingMinorUpdate: raw.pendingMinorUpdate || null,
+      skippedUpdateIds: Array.isArray(raw.skippedUpdateIds)
+        ? raw.skippedUpdateIds.filter((id) => typeof id === "string" && id.trim()).slice(0, 50)
+        : [],
       history: Array.isArray(raw.history) ? raw.history.slice(0, MAX_HISTORY_ENTRIES) : [],
     };
   }
@@ -638,6 +642,18 @@ function createSmartUpdater({
         return { ok: true, updateType: "minor", available: false, status: getStatus() };
       }
 
+      if (!manual && Array.isArray(state.skippedUpdateIds) && state.skippedUpdateIds.includes(manifest.updateId)) {
+        state.pendingMinorUpdate = {
+          updateId: manifest.updateId,
+          version: manifest.version,
+          releaseNotes: sanitizePlainText(manifest.releaseNotes, 600),
+          publishedAt: manifest.publishedAt,
+          requiresRestart: Boolean(manifest.requiresRestart),
+        };
+        saveState();
+        return { ok: true, updateType: "minor", available: true, skipped: true, status: getStatus() };
+      }
+
       if (!manual && !state.preferences.autoMinorUpdates) {
         state.pendingMinorUpdate = {
           updateId: manifest.updateId,
@@ -648,6 +664,11 @@ function createSmartUpdater({
         };
         saveState();
         return { ok: true, updateType: "minor", available: true, pendingApproval: true, status: getStatus() };
+      }
+
+      if (manual && Array.isArray(state.skippedUpdateIds) && state.skippedUpdateIds.includes(manifest.updateId)) {
+        state.skippedUpdateIds = state.skippedUpdateIds.filter((id) => id !== manifest.updateId);
+        saveState();
       }
 
       const result = await applyMinorManifest(manifest);
@@ -667,7 +688,17 @@ function createSmartUpdater({
       return { ok: false, error: "No previous hot-update version available for rollback.", status: getStatus() };
     }
     const prevManifest = readJsonSafe(path.join(previousDir, "manifest.json"));
+    if (!prevManifest || typeof prevManifest !== "object") {
+      return { ok: false, error: "Previous hot-update manifest is missing or unreadable.", status: getStatus() };
+    }
+    if (isPublicKeyConfigured(publicKeyPem)) {
+      const sigCheck = verifyEd25519Signature(prevManifest, publicKeyPem);
+      if (!sigCheck.ok) {
+        return { ok: false, error: `Rollback rejected: ${sigCheck.reason}`, status: getStatus() };
+      }
+    }
     const rolledFrom = state.installedHotUpdateVersion;
+    const rolledFromId = state.installedUpdateId;
     const tempDir = path.join(rootDir, `rollback-swap-${Date.now()}`);
     try {
       if (fs.existsSync(currentDir)) {
@@ -676,14 +707,18 @@ function createSmartUpdater({
       fs.renameSync(previousDir, currentDir);
       removeDirSafe(tempDir);
 
-      state.installedHotUpdateVersion = prevManifest?.version || DEFAULT_HOT_UPDATE_VERSION;
-      state.installedUpdateId = prevManifest?.updateId || null;
+      state.installedHotUpdateVersion = prevManifest.version || DEFAULT_HOT_UPDATE_VERSION;
+      state.installedUpdateId = prevManifest.updateId || null;
       state.previousHotUpdateVersion = null;
+      if (rolledFromId && typeof rolledFromId === "string") {
+        const prevSkipped = Array.isArray(state.skippedUpdateIds) ? state.skippedUpdateIds : [];
+        state.skippedUpdateIds = [rolledFromId, ...prevSkipped.filter((id) => id !== rolledFromId)].slice(0, 50);
+      }
       lastError = null;
       saveState();
 
       recordHistory({
-        updateId: prevManifest?.updateId || "rollback",
+        updateId: prevManifest.updateId || "rollback",
         updateType: "minor",
         previousVersion: rolledFrom,
         installedVersion: state.installedHotUpdateVersion,

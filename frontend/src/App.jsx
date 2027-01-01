@@ -111,10 +111,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!featureFlags.showSeasonalBanner) return undefined;
     fetchAnnouncement();
     const id = setInterval(fetchAnnouncement, 2 * 60 * 1000);
     return () => clearInterval(id);
-  }, [fetchAnnouncement]);
+  }, [fetchAnnouncement, featureFlags.showSeasonalBanner]);
 
   const settingsLoadedRef = React.useRef(false);
   useEffect(() => {

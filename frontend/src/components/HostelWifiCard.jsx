@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Check, KeyRound, Play, Radio, ShieldCheck, Trash2, Wifi } from "lucide-react";
 
 function statusClass(status) {
@@ -70,9 +70,18 @@ export default function HostelWifiCard({
     };
   }, [available, bridge]);
 
+  const noticeTimerRef = useRef(null);
+  useEffect(() => () => {
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+  }, []);
+
   const flashNotice = (msg) => {
     setNotice(msg);
-    setTimeout(() => setNotice(""), 3000);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => {
+      noticeTimerRef.current = null;
+      setNotice("");
+    }, 3000);
   };
 
   const handleUseCurrentWifi = async () => {
