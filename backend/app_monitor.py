@@ -100,6 +100,72 @@ def is_windows_admin() -> bool:
         return False
 
 
+def _configure_etw_advapi32(advapi32: Any) -> None:
+    """Declare exact argtypes and restype for advapi32 ETW exports (prevents 64-bit handle truncation)."""
+    if hasattr(advapi32, "StartTraceW"):
+        advapi32.StartTraceW.argtypes = [ctypes.POINTER(ctypes.c_uint64), ctypes.c_wchar_p, ctypes.c_void_p]
+        advapi32.StartTraceW.restype = ctypes.c_uint32
+    if hasattr(advapi32, "ControlTraceW"):
+        advapi32.ControlTraceW.argtypes = [ctypes.c_uint64, ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint32]
+        advapi32.ControlTraceW.restype = ctypes.c_uint32
+    if hasattr(advapi32, "EnableTraceEx2"):
+        advapi32.EnableTraceEx2.argtypes = [
+            ctypes.c_uint64,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_ubyte,
+            ctypes.c_uint64,
+            ctypes.c_uint64,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        ]
+        advapi32.EnableTraceEx2.restype = ctypes.c_uint32
+    if hasattr(advapi32, "OpenTraceW"):
+        advapi32.OpenTraceW.argtypes = [ctypes.c_void_p]
+        advapi32.OpenTraceW.restype = ctypes.c_uint64
+    if hasattr(advapi32, "ProcessTrace"):
+        advapi32.ProcessTrace.argtypes = [
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        advapi32.ProcessTrace.restype = ctypes.c_uint32
+    if hasattr(advapi32, "CloseTrace"):
+        advapi32.CloseTrace.argtypes = [ctypes.c_uint64]
+        advapi32.CloseTrace.restype = ctypes.c_uint32
+
+
+def _build_event_trace_logfilew_class(callback_type: Any = ctypes.c_void_p) -> type[ctypes.Structure]:
+    """Build ABI-accurate EVENT_TRACE_LOGFILEW matching Windows evntrace.h on x64 and x86."""
+    is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
+    # EVENT_TRACE: 48-byte header + InstanceId(4) + ParentInstanceId(4) + ParentGuid(16) +
+    # MofData(ptr) + MofLength(4) + BufferContext(4) => 88 bytes (x64) / 80 bytes (x86)
+    event_trace_size = 88 if is_64 else 80
+    # TRACE_LOGFILE_HEADER: fixed fields + 2 ptrs + 172-byte TIME_ZONE_INFORMATION => 280 bytes (x64) / 264 (x86)
+    logfile_header_size = 280 if is_64 else 264
+
+    class _EVENT_TRACE_LOGFILEW(ctypes.Structure):
+        _fields_ = [
+            ("LogFileName", ctypes.c_wchar_p),
+            ("LoggerName", ctypes.c_wchar_p),
+            ("CurrentTime", ctypes.c_int64),
+            ("BuffersRead", ctypes.c_uint32),
+            ("ProcessTraceMode", ctypes.c_uint32),
+            ("CurrentEvent", ctypes.c_ubyte * event_trace_size),
+            ("LogfileHeader", ctypes.c_ubyte * logfile_header_size),
+            ("BufferCallback", ctypes.c_void_p),
+            ("BufferSize", ctypes.c_uint32),
+            ("Filled", ctypes.c_uint32),
+            ("EventsLost", ctypes.c_uint32),
+            ("EventRecordCallback", callback_type),
+            ("IsKernelTrace", ctypes.c_uint32),
+            ("Context", ctypes.c_void_p),
+        ]
+
+    return _EVENT_TRACE_LOGFILEW
+
+
 class _WindowsETWCollector:
     """Native ctypes ETW consumer for Microsoft-Windows-Kernel-Network.
 
@@ -190,6 +256,7 @@ class _WindowsETWCollector:
             # Verify symbol presence before proceeding
             if not hasattr(advapi32, "StartTraceW") or not hasattr(advapi32, "ControlTraceW"):
                 raise OSError("advapi32 ETW symbols unavailable")
+            _configure_etw_advapi32(advapi32)
 
             # Stop any stale session from a previous abrupt exit
             EVENT_TRACE_CONTROL_STOP = 1
@@ -282,7 +349,7 @@ class _WindowsETWCollector:
 
             # Enable Microsoft-Windows-Kernel-Network provider
             guid_struct = _GUID(0x7DD42A49, 0x5329, 0x4832, (ctypes.c_ubyte * 8)(0x8D, 0xFD, 0x43, 0xD9, 0x79, 0x15, 0x3A, 0x88))
-            advapi32.EnableTraceEx2(
+            enable_status = advapi32.EnableTraceEx2(
                 self._session_handle,
                 ctypes.byref(guid_struct),
                 1,  # EVENT_CONTROL_CODE_ENABLE_PROVIDER
@@ -292,6 +359,13 @@ class _WindowsETWCollector:
                 0,
                 None,
             )
+            if enable_status != 0:
+                advapi32.ControlTraceW(self._session_handle, ETW_SESSION_NAME, buf, EVENT_TRACE_CONTROL_STOP)
+                self._session_handle = ctypes.c_uint64(0)
+                self._props_buf = None
+                self.available = False
+                self.status_message = f"ETW EnableTraceEx2 failed (Win32 error {enable_status})."
+                return False
 
             # Note: Full TDH field decoding of Kernel-Network payloads is handled cleanly by
             # pywintrace when installed. If pywintrace is missing, keep raw event header reader
@@ -303,6 +377,15 @@ class _WindowsETWCollector:
             self.status_message = "Windows ETW active (native advapi32 Kernel-Network session)."
             return True
         except Exception as exc:
+            if self._session_handle.value and self._props_buf is not None:
+                try:
+                    advapi32 = ctypes.windll.advapi32  # type: ignore[attr-defined]
+                    _configure_etw_advapi32(advapi32)
+                    advapi32.ControlTraceW(self._session_handle, ETW_SESSION_NAME, self._props_buf, 1)
+                except Exception:
+                    pass
+                self._session_handle = ctypes.c_uint64(0)
+                self._props_buf = None
             logger.warning("Native ETW initialization fallback: %s", exc)
             self.available = False
             self.status_message = (
@@ -351,44 +434,31 @@ class _WindowsETWCollector:
         EVENT_CALLBACK = ctypes.WINFUNCTYPE(None, ctypes.POINTER(_EVENT_RECORD))  # type: ignore[attr-defined]
 
         def on_event(rec_ptr: Any) -> None:
-            if self._stop_event.is_set() or not rec_ptr:
+            try:
+                if self._stop_event.is_set() or not rec_ptr:
+                    return
+                rec = rec_ptr.contents
+                eid = int(rec.EventHeader.EventId)
+                if rec.UserDataLength < 8 or not rec.UserData:
+                    return
+                if eid not in TCP_RECV_IDS and eid not in TCP_SEND_IDS and eid not in UDP_RECV_IDS and eid not in UDP_SEND_IDS:
+                    return
+                raw = ctypes.string_at(rec.UserData, 8)
+                pid = int.from_bytes(raw[0:4], "little")
+                size = int.from_bytes(raw[4:8], "little")
+                if pid <= 0 or size <= 0 or size > 64_000_000:
+                    return
+                with self._lock:
+                    if eid in TCP_RECV_IDS or eid in UDP_RECV_IDS:
+                        self._pending_bytes[pid][0] += size
+                    else:
+                        self._pending_bytes[pid][1] += size
+            except Exception:
+                # Never allow Python exceptions to unwind across a native Win32 ETW callback
                 return
-            rec = rec_ptr.contents
-            eid = int(rec.EventHeader.EventId)
-            if rec.UserDataLength < 8 or not rec.UserData:
-                return
-            if eid not in TCP_RECV_IDS and eid not in TCP_SEND_IDS and eid not in UDP_RECV_IDS and eid not in UDP_SEND_IDS:
-                return
-            raw = ctypes.string_at(rec.UserData, 8)
-            pid = int.from_bytes(raw[0:4], "little")
-            size = int.from_bytes(raw[4:8], "little")
-            if pid <= 0 or size <= 0 or size > 64_000_000:
-                return
-            with self._lock:
-                if eid in TCP_RECV_IDS or eid in UDP_RECV_IDS:
-                    self._pending_bytes[pid][0] += size
-                else:
-                    self._pending_bytes[pid][1] += size
 
         self._cb_ref = EVENT_CALLBACK(on_event)
-
-        class _EVENT_TRACE_LOGFILEW(ctypes.Structure):
-            _fields_ = [
-                ("LogFileName", ctypes.c_wchar_p),
-                ("LoggerName", ctypes.c_wchar_p),
-                ("CurrentTime", ctypes.c_int64),
-                ("BuffersRead", ctypes.c_uint32),
-                ("ProcessTraceMode", ctypes.c_uint32),
-                ("CurrentEvent", ctypes.c_ubyte * 120),
-                ("LogfileHeader", ctypes.c_ubyte * 280),
-                ("BufferCallback", ctypes.c_void_p),
-                ("BufferSize", ctypes.c_uint32),
-                ("Filled", ctypes.c_uint32),
-                ("EventsLost", ctypes.c_uint32),
-                ("EventRecordCallback", EVENT_CALLBACK),
-                ("IsKernelTrace", ctypes.c_uint32),
-                ("Context", ctypes.c_void_p),
-            ]
+        _EVENT_TRACE_LOGFILEW = _build_event_trace_logfilew_class(EVENT_CALLBACK)
 
         logfile = _EVENT_TRACE_LOGFILEW()
         logfile.LoggerName = ETW_SESSION_NAME
@@ -423,6 +493,7 @@ class _WindowsETWCollector:
         elif self.running and self._session_handle.value:
             try:
                 advapi32 = ctypes.windll.advapi32  # type: ignore[attr-defined]
+                _configure_etw_advapi32(advapi32)
                 if self._props_buf is not None:
                     advapi32.ControlTraceW(self._session_handle, ETW_SESSION_NAME, self._props_buf, 1)
                 if self._trace_handle.value:
@@ -432,6 +503,9 @@ class _WindowsETWCollector:
                 pass
             self._session_handle = ctypes.c_uint64(0)
             self._props_buf = None
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=3.0)
+        self._thread = None
         self.running = False
 
 
