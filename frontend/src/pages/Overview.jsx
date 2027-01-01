@@ -42,7 +42,7 @@ function HourlyTooltip({ active, payload }) {
       <div className="chart-tooltip-label">{row.fullLabel}</div>
       <div className="chart-tooltip-row">
         <span>Data used</span>
-        <span style={{ color: "var(--text-main)", fontWeight: 600 }}>{row.mb} MB</span>
+        <span style={{ color: "var(--text-main)", fontWeight: 600 }}>{row.mb} {row.mbUnit || "MB"}</span>
       </div>
     </div>
   );
@@ -103,13 +103,15 @@ export default function Overview({ live, settings, onAckAlert, onNavigate, showS
   const dailyLimit = Number(limits.daily_limit_bytes || 0);
   const dailyUsed = Number(totals.today?.total || 0);
   const dailyLeft = dailyLimit > 0 ? Math.max(0, dailyLimit - dailyUsed) : 0;
-  const dailyPct = dailyLimit > 0 ? Math.round((dailyUsed / dailyLimit) * 100) : 0;
+  const dailyPctRaw = dailyLimit > 0 ? (dailyUsed / dailyLimit) * 100 : 0;
+  const dailyPct = Math.round(dailyPctRaw);
+  const dailyReached = dailyLimit > 0 && dailyUsed >= dailyLimit;
   const dailyTone =
     dailyLimit <= 0
       ? ""
-      : dailyPct >= 100
+      : dailyReached
         ? "danger"
-        : dailyPct >= Math.min(70, warningPct)
+        : dailyPctRaw >= Math.min(70, warningPct)
           ? "amber"
           : "";
 
@@ -133,26 +135,29 @@ export default function Overview({ live, settings, onAckAlert, onNavigate, showS
   // Dynamic headline & subtitle
   const headline = useMemo(() => {
     if (!online && live) return "You’re currently offline";
-    if (dailyLimit > 0 && dailyPct >= 100) return "You’ve reached today’s data limit";
-    if (stOverSec > 0 && dailyPct >= Math.min(70, warningPct)) return "A couple of things to keep an eye on";
-    if (dailyLimit > 0 && dailyPct >= Math.min(70, warningPct)) return "You’re on track today, with one thing to watch";
+    if (dailyReached) return "You’ve reached today’s data limit";
+    if (stOverSec > 0 && dailyPctRaw >= Math.min(70, warningPct)) return "A couple of things to keep an eye on";
+    if (dailyLimit > 0 && dailyPctRaw >= Math.min(70, warningPct)) return "You’re on track today, with one thing to watch";
     if (stOverSec > 0) return "You’ve passed your screen time goal today";
     return "You’re on track today";
-  }, [online, live, dailyLimit, dailyPct, warningPct, stOverSec]);
+  }, [online, live, dailyLimit, dailyReached, dailyPctRaw, warningPct, stOverSec]);
 
   const subtitle = useMemo(() => {
     if (!online && live) return "Reconnect to resume live latency and throughput tracking.";
-    if (dailyLimit > 0 && dailyPct >= 100) {
+    if (dailyReached) {
       return `Daily data is at ${dailyPct}%. Monitoring continues without blocking traffic.`;
     }
-    if (dailyLimit > 0 && dailyPct >= Math.min(70, warningPct)) {
+    if (dailyLimit > 0 && dailyPctRaw >= Math.min(70, warningPct)) {
       return `Daily data is at ${dailyPct}%. Everything else has plenty of room.`;
     }
     if (stOverSec > 0) {
       return `Screen time is ${formatShortHoursMinutes(stOverSec)} past your ${goalHours}h goal.`;
     }
     return "Data usage and screen time both have comfortable room today.";
-  }, [online, live, dailyLimit, dailyPct, warningPct, stOverSec, goalHours]);
+  }, [online, live, dailyLimit, dailyReached, dailyPct, dailyPctRaw, warningPct, stOverSec, goalHours]);
+
+  const mbBase = unitMode === "binary" ? 1024 ** 2 : 1_000_000;
+  const mbUnit = unitMode === "binary" ? "MiB" : "MB";
 
   // Hourly chart bars (filter to active window with sensible fallback)
   const chartRows = useMemo(() => {
@@ -160,12 +165,13 @@ export default function Overview({ live, settings, onAckAlert, onNavigate, showS
       .map((item, idx) => {
         const hourNum = Number((item.label || "").split(":")[0]);
         const h = Number.isFinite(hourNum) ? hourNum : idx;
-        const mb = Math.round((Number(item.total) || 0) / 1_000_000);
+        const mb = Math.round((Number(item.total) || 0) / mbBase);
         return {
           hour: String(h),
           hourNum: h,
           fullLabel: item.label || `${h}:00`,
           mb,
+          mbUnit,
           total: Number(item.total) || 0,
         };
       });
@@ -177,7 +183,7 @@ export default function Overview({ live, settings, onAckAlert, onNavigate, showS
     const minH = nonZero[0].hourNum;
     const maxH = nonZero[nonZero.length - 1].hourNum;
     return active.filter((r) => r.hourNum >= minH && r.hourNum <= maxH);
-  }, [hourlySeries]);
+  }, [hourlySeries, mbBase, mbUnit]);
 
   // Streak computation (last 5 days ending today)
   const streakInfo = useMemo(() => {
@@ -248,8 +254,8 @@ export default function Overview({ live, settings, onAckAlert, onNavigate, showS
           </div>
           <span className="rd-kpi-foot">
             {dailyLimit > 0
-              ? `${formatBytes(dailyUsed, unitMode, 2).replace(/ (GB|GiB|MB|MiB)$/, "")} of ${formatCompactGb(dailyLimit, unitMode)} used.${
-                  dailyPct >= Math.min(70, warningPct) ? " Go easy on big downloads tonight." : " Plenty left for today."
+              ? `${formatBytes(dailyUsed, unitMode, 2)} of ${formatCompactGb(dailyLimit, unitMode)} used.${
+                  dailyPctRaw >= Math.min(70, warningPct) ? " Go easy on big downloads tonight." : " Plenty left for today."
                 }`
               : "No daily data limit configured."}
           </span>
@@ -357,7 +363,7 @@ export default function Overview({ live, settings, onAckAlert, onNavigate, showS
               </h2>
               <p className="card-sub">
                 {period === "hourly"
-                  ? "Data used each hour, in MB"
+                  ? `Data used each hour, in ${mbUnit}`
                   : `Total for period: ${formatBytes(periodTotal, unitMode)}`}
               </p>
             </div>

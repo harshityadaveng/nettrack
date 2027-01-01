@@ -242,27 +242,37 @@ export default function Settings({
       const durationMode = ["standard", "accurate", "extended"].includes(form.speedtest_duration_mode)
         ? form.speedtest_duration_mode
         : "accurate";
+      const clampInt = (val, min, max, fallback) => {
+        if (val === "" || val === null || val === undefined) return fallback;
+        const n = Number(val);
+        return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+      };
+      const clampFloat = (val, min, max, fallback) => {
+        if (val === "" || val === null || val === undefined) return fallback;
+        const n = Number(val);
+        return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+      };
       const res = await api.saveSettings({
-        daily_limit_gb: Math.max(0, Number(form.daily_limit_gb) || 0),
-        monthly_limit_gb: Math.max(0, Number(form.monthly_limit_gb) || 0),
-        billing_cycle_day: Math.max(1, Math.min(28, Number(form.billing_cycle_day) || 1)),
-        warning_pct: Math.max(10, Math.min(100, Number(form.warning_pct) || 80)),
+        daily_limit_gb: clampFloat(form.daily_limit_gb, 0, 100000, 0),
+        monthly_limit_gb: clampFloat(form.monthly_limit_gb, 0, 1000000, 0),
+        billing_cycle_day: clampInt(form.billing_cycle_day, 1, 28, 1),
+        warning_pct: clampInt(form.warning_pct, 10, 100, 80),
         notifications_enabled: Boolean(form.notifications_enabled),
         unit_mode: form.unit_mode === "binary" ? "binary" : "decimal",
         include_wifi: Boolean(form.include_wifi),
         include_ethernet: Boolean(form.include_ethernet),
-        poll_interval_ms: Math.max(500, Math.min(10000, Number(form.poll_interval_ms) || 1000)),
+        poll_interval_ms: clampInt(form.poll_interval_ms, 500, 10000, 1000),
         etw_enabled: Boolean(form.etw_enabled),
         speedtest_enabled: Boolean(form.speedtest_enabled),
         speedtest_auto_server: Boolean(form.speedtest_auto_server ?? true),
         speedtest_server_id: form.speedtest_server_id || "cloudflare-edge",
         speedtest_duration_mode: durationMode,
-        speedtest_repeats: Math.max(1, Math.min(3, Number(form.speedtest_repeats) || 1)),
+        speedtest_repeats: clampInt(form.speedtest_repeats, 1, 3, 1),
         speedtest_save_history: Boolean(form.speedtest_save_history ?? true),
         speedtest_show_diagnostics: Boolean(form.speedtest_show_diagnostics),
         screen_time_enabled: Boolean(form.screen_time_enabled ?? true),
-        screen_time_idle_seconds: Math.max(30, Math.min(3600, Number(form.screen_time_idle_seconds) || 180)),
-        screen_time_daily_goal_hours: Math.max(0, Math.min(24, Number(form.screen_time_daily_goal_hours) || 0)),
+        screen_time_idle_seconds: clampInt(form.screen_time_idle_seconds, 30, 3600, 180),
+        screen_time_daily_goal_hours: clampFloat(form.screen_time_daily_goal_hours, 0, 24, 0),
       });
       onSettingsUpdated?.(res.settings);
       if (res?.live) onLiveUpdated?.(res.live);

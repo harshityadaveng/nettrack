@@ -112,8 +112,6 @@ export default function HostelWifiCard({
         payload.password = password;
       }
       const res = await bridge.saveHostelWifiConfig(payload);
-      // Clear write-only password field immediately after sending to main process
-      setPassword("");
       if (res?.state) applyIncomingState(res.state, true);
       if (!res?.ok) {
         setError(res?.error || "Could not save hostel Wi-Fi settings.");
@@ -123,6 +121,7 @@ export default function HostelWifiCard({
     } catch (err) {
       setError(err.message || "Could not save hostel Wi-Fi settings.");
     } finally {
+      setPassword("");
       setSaving(false);
     }
   };

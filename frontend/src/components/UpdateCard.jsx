@@ -16,6 +16,16 @@ function formatCheckTime(iso) {
   });
 }
 
+function isSafeHttpUrl(raw) {
+  if (!raw || typeof raw !== "string") return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 export default function UpdateCard({ unitMode = "decimal" }) {
   const desktopBridge = typeof window !== "undefined" ? window.nettrackDesktop : null;
   const [info, setInfo] = useState(null);
@@ -115,6 +125,8 @@ export default function UpdateCard({ unitMode = "decimal" }) {
       const res = await desktopBridge.rollbackHotUpdate();
       if (res?.status) setSmart(res.status);
       setMessage(res?.ok ? "Rolled back to previous minor update." : res?.error || "Rollback failed.");
+    } catch (err) {
+      setMessage(err?.message || "Rollback failed.");
     } finally {
       setBusy(false);
     }
@@ -277,8 +289,8 @@ export default function UpdateCard({ unitMode = "decimal" }) {
             <button type="button" className="btn btn-primary" disabled={busy} onClick={handleDownload}>
               <Download size={14} /> Update Now
             </button>
-            {releaseUrl && (
-              <a className="btn" href={releaseUrl} target="_blank" rel="noreferrer">
+            {isSafeHttpUrl(releaseUrl) && (
+              <a className="btn" href={releaseUrl} target="_blank" rel="noopener noreferrer">
                 View release notes
               </a>
             )}
