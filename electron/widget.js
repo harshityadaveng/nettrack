@@ -37,7 +37,7 @@ const EDGE_MARGIN = 20;
 const TASKBAR_GAP = 14;
 const DRAG_CLICK_THRESHOLD_PX = 4;
 const IDLE_AUTOHIDE_MS = 10_000;
-const TASKBAR_RESYNC_MS = 10_000;
+const TASKBAR_RESYNC_MS = 60_000;
 const VISIBILITY_WATCHDOG_MS = 2_000;
 const MAX_REASONABLE_BPS = 1e12;
 const VALID_RESIZE_MODES = new Set(["right", "bottom", "corner"]);
@@ -330,7 +330,13 @@ function createWidgetManager({
     taskbarSyncInFlight = true;
     try {
       const display = findDisplayById(config.displayId) || screen.getPrimaryDisplay();
-      const bounds = await resolveTaskbarDockBounds(display, config.taskbarWidth);
+      const bounds = await resolveTaskbarDockBounds(
+        display,
+        config.taskbarWidth,
+        undefined,
+        screen,
+        forceNotify ? { force: true } : undefined
+      );
       if (config.mode !== "taskbar" || isQuitting) return null;
       const changed =
         !lastTaskbarBounds ||
@@ -970,7 +976,11 @@ function createWidgetManager({
         width: clamped.width,
         height: clamped.height,
       });
-      notifyConfig();
+      const nowTs = Date.now();
+      if (!resizeState.lastNotifyTs || nowTs - resizeState.lastNotifyTs >= 100) {
+        resizeState.lastNotifyTs = nowTs;
+        notifyConfig();
+      }
       return clamped;
     });
 

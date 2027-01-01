@@ -13,6 +13,7 @@ const PS_SCRIPT = [
   "$ErrorActionPreference='SilentlyContinue'",
   "Add-Type -TypeDefinition @'",
   "using System;",
+  "using System.Collections.Generic;",
   "using System.Runtime.InteropServices;",
   "public class NTBar {",
   "  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }",
@@ -25,22 +26,42 @@ const PS_SCRIPT = [
   "}",
   "'@ -ErrorAction SilentlyContinue | Out-Null",
   "[NTBar]::SetProcessDPIAware() | Out-Null",
-  "$tray = [NTBar]::FindWindow('Shell_TrayWnd', $null)",
-  "if ($tray -eq [IntPtr]::Zero) { '{}' ; exit 0 }",
-  "$tr = New-Object NTBar+RECT; [NTBar]::GetWindowRect($tray, [ref]$tr) | Out-Null",
-  "$notify = [NTBar]::FindWindowEx($tray, [IntPtr]::Zero, 'TrayNotifyWnd', $null)",
-  "$nr = $null",
-  "if ($notify -ne [IntPtr]::Zero) { $tmp = New-Object NTBar+RECT; if ([NTBar]::GetWindowRect($notify, [ref]$tmp)) { $nr = @{ left=$tmp.Left; top=$tmp.Top; right=$tmp.Right; bottom=$tmp.Bottom } } }",
+  "$trays = @()",
+  "$primary = [NTBar]::FindWindow('Shell_TrayWnd', $null)",
+  "if ($primary -ne [IntPtr]::Zero) {",
+  "  $tr = New-Object NTBar+RECT; if ([NTBar]::GetWindowRect($primary, [ref]$tr)) {",
+  "    $notify = [NTBar]::FindWindowEx($primary, [IntPtr]::Zero, 'TrayNotifyWnd', $null)",
+  "    $nr = $null",
+  "    if ($notify -ne [IntPtr]::Zero) { $tmp = New-Object NTBar+RECT; if ([NTBar]::GetWindowRect($notify, [ref]$tmp)) { $nr = @{ left=$tmp.Left; top=$tmp.Top; right=$tmp.Right; bottom=$tmp.Bottom } } }",
+  "    $trays += @{ primary=$true; tray=@{ left=$tr.Left; top=$tr.Top; right=$tr.Right; bottom=$tr.Bottom }; notify=$nr }",
+  "  }",
+  "}",
+  "$sec = [IntPtr]::Zero",
+  "for ($i = 0; $i -lt 8; $i++) {",
+  "  $sec = [NTBar]::FindWindowEx([IntPtr]::Zero, $sec, 'Shell_SecondaryTrayWnd', $null)",
+  "  if ($sec -eq [IntPtr]::Zero) { break }",
+  "  $sr = New-Object NTBar+RECT; if ([NTBar]::GetWindowRect($sec, [ref]$sr)) {",
+  "    $sn = [NTBar]::FindWindowEx($sec, [IntPtr]::Zero, 'TrayNotifyWnd', $null)",
+  "    $snr = $null",
+  "    if ($sn -ne [IntPtr]::Zero) { $tmp = New-Object NTBar+RECT; if ([NTBar]::GetWindowRect($sn, [ref]$tmp)) { $snr = @{ left=$tmp.Left; top=$tmp.Top; right=$tmp.Right; bottom=$tmp.Bottom } } }",
+  "    $trays += @{ primary=$false; tray=@{ left=$sr.Left; top=$sr.Top; right=$sr.Right; bottom=$sr.Bottom }; notify=$snr }",
+  "  }",
+  "}",
+  "if ($trays.Count -eq 0) { '{}' ; exit 0 }",
   "$abd = New-Object NTBar+APPBARDATA; $abd.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($abd)",
   "$state = [NTBar]::SHAppBarMessage(4, [ref]$abd)",
   "$al = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced' -Name 'TaskbarAl' -ErrorAction SilentlyContinue).TaskbarAl",
   "@{",
-  "  tray = @{ left=$tr.Left; top=$tr.Top; right=$tr.Right; bottom=$tr.Bottom }",
-  "  notify = $nr",
+  "  tray = $trays[0].tray",
+  "  notify = $trays[0].notify",
+  "  trays = $trays",
   "  autoHide = (($state -band 1) -ne 0)",
   "  taskbarAl = if ($al -eq $null) { 1 } else { [int]$al }",
-  "} | ConvertTo-Json -Compress",
+  "} | ConvertTo-Json -Depth 4 -Compress",
 ].join("\n");
+
+const PROBE_CACHE_TTL_MS = 30_000;
+let _probeCache = { ts: 0, value: null };
 
 function clampTaskbarWidth(raw) {
   const n = Number(raw);
@@ -79,7 +100,29 @@ function computeFallbackTaskbarBounds(display, widgetWidth = DEFAULT_TASKBAR_WID
   return { x: Math.round(x), y: Math.round(b.y + b.height - estH), width: w, height: estH, edge: "bottom", autoHide: true, source: "workarea-fallback" };
 }
 
-function rectToDip(rect, scaleFactor) {
+function rectToDip(rect, scaleFactor, screenApi = null) {
+  if (screenApi && typeof screenApi.screenToDipRect === "function") {
+    try {
+      const dip = screenApi.screenToDipRect(null, {
+        x: rect.left,
+        y: rect.top,
+        width: rect.right - rect.left,
+        height: rect.bottom - rect.top,
+      });
+      if (dip && Number.isFinite(dip.width) && Number.isFinite(dip.height)) {
+        return {
+          left: dip.x,
+          top: dip.y,
+          right: dip.x + dip.width,
+          bottom: dip.y + dip.height,
+          width: dip.width,
+          height: dip.height,
+        };
+      }
+    } catch {
+      // Fall back to scaleFactor division
+    }
+  }
   const s = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1;
   return {
     left: rect.left / s,
@@ -91,10 +134,37 @@ function rectToDip(rect, scaleFactor) {
   };
 }
 
-function computeBoundsFromWin32(raw, display, widgetWidth = DEFAULT_TASKBAR_WIDTH) {
-  if (!raw || !raw.tray) return null;
+function pickTrayForDisplay(raw, display, screenApi = null) {
+  const candidates = Array.isArray(raw?.trays) && raw.trays.length > 0
+    ? raw.trays
+    : raw?.tray
+      ? [{ tray: raw.tray, notify: raw.notify, primary: true }]
+      : [];
+  if (candidates.length === 0) return null;
+  if (candidates.length === 1) return candidates[0];
+  const b = display.bounds;
   const scale = display.scaleFactor || 1;
-  const tray = rectToDip(raw.tray, scale);
+  let best = candidates[0];
+  let bestArea = -1;
+  for (const cand of candidates) {
+    if (!cand?.tray) continue;
+    const d = rectToDip(cand.tray, scale, screenApi);
+    const ox = Math.max(0, Math.min(d.right, b.x + b.width) - Math.max(d.left, b.x));
+    const oy = Math.max(0, Math.min(d.bottom, b.y + b.height) - Math.max(d.top, b.y));
+    const area = ox * oy;
+    if (area > bestArea) {
+      bestArea = area;
+      best = cand;
+    }
+  }
+  return best;
+}
+
+function computeBoundsFromWin32(raw, display, widgetWidth = DEFAULT_TASKBAR_WIDTH, screenApi = null) {
+  const chosen = pickTrayForDisplay(raw, display, screenApi);
+  if (!chosen || !chosen.tray) return null;
+  const scale = display.scaleFactor || 1;
+  const tray = rectToDip(chosen.tray, scale, screenApi);
   if (tray.width <= 0 || tray.height <= 0) return null;
 
   const w = clampTaskbarWidth(widgetWidth);
@@ -105,8 +175,8 @@ function computeBoundsFromWin32(raw, display, widgetWidth = DEFAULT_TASKBAR_WIDT
     const edge = tray.top <= b.y + 4 ? "top" : "bottom";
     const h = Math.max(30, Math.min(80, Math.round(tray.height)));
     let x;
-    if (raw.notify && raw.notify.right > raw.notify.left) {
-      const notify = rectToDip(raw.notify, scale);
+    if (chosen.notify && chosen.notify.right > chosen.notify.left) {
+      const notify = rectToDip(chosen.notify, scale, screenApi);
       x = Math.round(notify.left - w - TRAY_GAP_PX);
     } else {
       x = Math.round(tray.right - DEFAULT_TRAY_FALLBACK_RIGHT_OFFSET - w);
@@ -128,8 +198,8 @@ function computeBoundsFromWin32(raw, display, widgetWidth = DEFAULT_TASKBAR_WIDT
   const barW = Math.max(48, Math.min(180, Math.round(tray.width)));
   const h = 48;
   let y = Math.round(tray.bottom - h - 120);
-  if (raw.notify && raw.notify.bottom > raw.notify.top) {
-    const notify = rectToDip(raw.notify, scale);
+  if (chosen.notify && chosen.notify.bottom > chosen.notify.top) {
+    const notify = rectToDip(chosen.notify, scale, screenApi);
     y = Math.round(notify.top - h - TRAY_GAP_PX);
   }
   y = Math.max(Math.round(tray.top + 8), Math.min(y, Math.round(tray.bottom - h - 4)));
@@ -144,10 +214,14 @@ function computeBoundsFromWin32(raw, display, widgetWidth = DEFAULT_TASKBAR_WIDT
   };
 }
 
-function queryWindowsTaskbarRaw(timeoutMs = 2500) {
+function queryWindowsTaskbarRaw(timeoutMs = 2500, { force = false } = {}) {
   return new Promise((resolve) => {
     if (process.platform !== "win32") {
       return resolve(null);
+    }
+    const now = Date.now();
+    if (!force && _probeCache.value && now - _probeCache.ts < PROBE_CACHE_TTL_MS) {
+      return resolve(_probeCache.value);
     }
     execFile(
       "powershell.exe",
@@ -157,7 +231,9 @@ function queryWindowsTaskbarRaw(timeoutMs = 2500) {
         if (err || !stdout) return resolve(null);
         try {
           const parsed = JSON.parse(String(stdout).trim());
-          resolve(parsed && typeof parsed === "object" ? parsed : null);
+          const val = parsed && typeof parsed === "object" ? parsed : null;
+          if (val) _probeCache = { ts: Date.now(), value: val };
+          resolve(val);
         } catch {
           resolve(null);
         }
@@ -166,10 +242,16 @@ function queryWindowsTaskbarRaw(timeoutMs = 2500) {
   });
 }
 
-async function resolveTaskbarDockBounds(display, widgetWidth = DEFAULT_TASKBAR_WIDTH, probeFn = queryWindowsTaskbarRaw) {
+async function resolveTaskbarDockBounds(
+  display,
+  widgetWidth = DEFAULT_TASKBAR_WIDTH,
+  probeFn = queryWindowsTaskbarRaw,
+  screenApi = null,
+  options = undefined
+) {
   if (process.platform === "win32") {
-    const raw = await probeFn();
-    const win32Bounds = computeBoundsFromWin32(raw, display, widgetWidth);
+    const raw = await probeFn(2500, options);
+    const win32Bounds = computeBoundsFromWin32(raw, display, widgetWidth, screenApi);
     if (win32Bounds) return win32Bounds;
   }
   return computeFallbackTaskbarBounds(display, widgetWidth);

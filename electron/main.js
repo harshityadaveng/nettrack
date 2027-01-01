@@ -237,6 +237,10 @@ function startBackend() {
     },
   });
 
+  backendProc.on("error", () => {
+    backendProc = null;
+  });
+
   backendProc.on("exit", () => {
     backendProc = null;
   });
@@ -251,10 +255,11 @@ function stopBackend() {
       const args = isInstallingUpdate
         ? ["/PID", String(pid), "/F"]
         : ["/PID", String(pid), "/T", "/F"];
-      spawn("taskkill", args, {
+      const tk = spawn("taskkill", args, {
         windowsHide: true,
         stdio: "ignore",
       });
+      tk.on("error", () => {});
     } else {
       backendProc.kill("SIGTERM");
     }
@@ -810,6 +815,13 @@ app.whenReady().then(async () => {
     hostelAutoLogin?.resume();
     widgetManager?.onSystemResume();
     refreshTrayStats();
+    syncPollTimer();
+  });
+  powerMonitor.on("lock-screen", () => {
+    isSystemSuspended = true;
+    smartUpdater?.pause();
+    hostelAutoLogin?.pause();
+    widgetManager?.onSystemSuspend();
     syncPollTimer();
   });
   powerMonitor.on("unlock-screen", () => {
