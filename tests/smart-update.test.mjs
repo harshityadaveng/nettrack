@@ -15,6 +15,7 @@ const {
   validateSvgSafety,
   validateSafeRelativePath,
   validateManifest,
+  compareSemver,
 } = require("../electron/updateCrypto.js");
 const { createSmartUpdater } = require("../electron/smartUpdater.js");
 const { createMajorUpdater } = require("../electron/majorUpdater.js");
@@ -371,7 +372,37 @@ async function runTests() {
     await fbMgr.installUpdate();
     assert.strictEqual(fbBeforeInstall, true, "onBeforeQuitAndInstall must run in Inno Setup fallback mode!");
 
-    console.log("ALL 15 SMART UPDATE & SECURITY TEST SUITES PASSED!");
+    // 16. SemVer 2.0 numeric prerelease ordering (NT-007)
+    assert.strictEqual(compareSemver("1.0.18-beta.10", "1.0.18-beta.2"), 1);
+    assert.strictEqual(compareSemver("1.0.18-beta.2", "1.0.18-beta.10"), -1);
+    assert.strictEqual(compareSemver("1.0.18-beta.10", "1.0.18-rc.1"), -1);
+    assert.strictEqual(compareSemver("1.0.18-rc.1", "1.0.18"), -1);
+    assert.strictEqual(compareSemver("1.0.18-1", "1.0.18-alpha"), -1);
+    assert.strictEqual(compareSemver("1.0.18-beta", "1.0.18-beta.1"), -1);
+
+    // 17. Deterministic code-unit packageHash independent of order (NT-008)
+    const hA = computePackageHash([
+      { path: "assets/B.png", sha256: "a".repeat(64), size: 10 },
+      { path: "assets/a.png", sha256: "b".repeat(64), size: 20 },
+    ]);
+    const hB = computePackageHash([
+      { path: "assets/a.png", sha256: "b".repeat(64), size: 20 },
+      { path: "assets/B.png", sha256: "a".repeat(64), size: 10 },
+    ]);
+    assert.strictEqual(hA, hB);
+    // In code-unit order "assets/B.png" (66) < "assets/a.png" (97)
+    const expectedCodeUnit = crypto
+      .createHash("sha256")
+      .update(
+        JSON.stringify([
+          { path: "assets/B.png", sha256: "a".repeat(64), size: 10 },
+          { path: "assets/a.png", sha256: "b".repeat(64), size: 20 },
+        ])
+      )
+      .digest("hex");
+    assert.strictEqual(hA, expectedCodeUnit);
+
+    console.log("ALL 17 SMART UPDATE & SECURITY TEST SUITES PASSED!");
   } finally {
     server.close();
     fs.rmSync(tmpRoot, { recursive: true, force: true });

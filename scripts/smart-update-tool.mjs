@@ -98,7 +98,7 @@ function cmdPack(args) {
   }
 
   const baseUrl = String(args["base-url"]).replace(/\/+$/, "");
-  const allFiles = collectFiles(srcDir).sort((a, b) => a.rel.localeCompare(b.rel));
+  const allFiles = collectFiles(srcDir).sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   if (allFiles.length === 0) throw new Error(`No files found in ${srcDir}`);
 
   fs.mkdirSync(outDir, { recursive: true });

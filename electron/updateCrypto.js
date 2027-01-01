@@ -79,7 +79,7 @@ function sha256Hex(buffer) {
 function computePackageHash(files) {
   const normalized = [...files]
     .map((f) => ({ path: f.path, sha256: String(f.sha256).toLowerCase(), size: Number(f.size) }))
-    .sort((a, b) => a.path.localeCompare(b.path));
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return sha256Hex(canonicalJsonBytes(normalized));
 }
 
@@ -117,6 +117,32 @@ function parseSemver(version) {
   };
 }
 
+function comparePrerelease(aPre, bPre) {
+  if (aPre === bPre) return 0;
+  if (!aPre) return 1; // stable > prerelease
+  if (!bPre) return -1; // prerelease < stable
+  const aParts = aPre.split(".");
+  const bParts = bPre.split(".");
+  const len = Math.min(aParts.length, bParts.length);
+  for (let i = 0; i < len; i++) {
+    const x = aParts[i];
+    const y = bParts[i];
+    if (x === y) continue;
+    const xNum = /^\d+$/.test(x);
+    const yNum = /^\d+$/.test(y);
+    if (xNum && yNum) {
+      const xn = Number(x);
+      const yn = Number(y);
+      if (xn !== yn) return xn < yn ? -1 : 1;
+      continue;
+    }
+    if (xNum !== yNum) return xNum ? -1 : 1; // numeric < non-numeric per SemVer 2.0
+    return x < y ? -1 : 1;
+  }
+  if (aParts.length === bParts.length) return 0;
+  return aParts.length < bParts.length ? -1 : 1;
+}
+
 function compareSemver(a, b) {
   const pa = parseSemver(a);
   const pb = parseSemver(b);
@@ -124,10 +150,7 @@ function compareSemver(a, b) {
   if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
   if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
   if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
-  if (pa.prerelease === pb.prerelease) return 0;
-  if (!pa.prerelease) return 1;
-  if (!pb.prerelease) return -1;
-  return pa.prerelease < pb.prerelease ? -1 : 1;
+  return comparePrerelease(pa.prerelease, pb.prerelease);
 }
 
 function matchesSinglePattern(version, pattern) {
