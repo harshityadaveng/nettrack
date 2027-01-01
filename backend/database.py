@@ -97,7 +97,7 @@ class NetTrackDatabase:
                     PRIMARY KEY (bucket, adapter_name)
                 );
 
-                CREATE INDEX IF NOT EXISTS idx_hourly_bucket ON hourly_usage(bucket);
+                DROP INDEX IF EXISTS idx_hourly_bucket;
 
                 CREATE TABLE IF NOT EXISTS app_usage_daily (
                     date TEXT NOT NULL,
@@ -111,7 +111,7 @@ class NetTrackDatabase:
                     PRIMARY KEY (date, process_name)
                 );
 
-                CREATE INDEX IF NOT EXISTS idx_app_daily_date ON app_usage_daily(date);
+                DROP INDEX IF EXISTS idx_app_daily_date;
 
                 CREATE TABLE IF NOT EXISTS alerts (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -155,7 +155,7 @@ class NetTrackDatabase:
                     PRIMARY KEY (date, process_name)
                 );
 
-                CREATE INDEX IF NOT EXISTS idx_screen_time_apps_date ON screen_time_apps_daily(date);
+                DROP INDEX IF EXISTS idx_screen_time_apps_date;
 
                 CREATE TABLE IF NOT EXISTS speed_test_history (
                     test_id TEXT PRIMARY KEY,
@@ -336,17 +336,19 @@ class NetTrackDatabase:
         totals: dict[str, list[int]] = {}
         if allowed_types:
             placeholders = ",".join("?" for _ in allowed_types)
+            start_bucket = f"{start_date.isoformat()} 00:00"
+            end_bucket_excl = f"{(end_date + dt.timedelta(days=1)).isoformat()} 00:00"
             sql = f"""
                 SELECT SUBSTR(bucket, 1, 10) AS day, adapter_name,
                        SUM(rx_bytes) AS rx, SUM(tx_bytes) AS tx
                 FROM hourly_usage
-                WHERE SUBSTR(bucket, 1, 10) >= ? AND SUBSTR(bucket, 1, 10) <= ?
+                WHERE bucket >= ? AND bucket < ?
                   AND adapter_type IN ({placeholders})
                 GROUP BY day, adapter_name
             """
             with self.lock:
                 rows = self.conn.execute(
-                    sql, [start_date.isoformat(), end_date.isoformat(), *allowed_types]
+                    sql, [start_bucket, end_bucket_excl, *allowed_types]
                 ).fetchall()
             for r in rows:
                 if r["adapter_name"] in excluded:
@@ -356,14 +358,82 @@ class NetTrackDatabase:
                 acc[1] += int(r["tx"])
 
         days_count = (end_date - start_date).days + 1
+        spans_years = start_date.year != end_date.year and days_count > 180
         result = []
         for i in range(days_count):
             d = start_date + dt.timedelta(days=i)
             ds = d.isoformat()
             rx, tx = totals.get(ds, [0, 0])
-            label = d.strftime("%a") if days_count <= 7 else d.strftime("%b %d")
+            if days_count <= 7:
+                label = d.strftime("%a")
+            elif spans_years:
+                label = d.strftime("%b %d %Y")
+            else:
+                label = d.strftime("%b %d")
             result.append({"key": ds, "label": label, "rx": rx, "tx": tx, "total": rx + tx})
         return result
+
+    def get_weekly_series(
+        self,
+        weeks: int = 8,
+        allowed_types: tuple[str, ...] = ("wifi", "ethernet"),
+        excluded_adapters: list[str] | None = None,
+        today: dt.date | None = None,
+    ) -> list[dict[str, Any]]:
+        """Single-query Monday-Sunday weekly rollup replacing N+1 per-week totals queries."""
+        excluded = set(excluded_adapters or [])
+        anchor = today or dt.date.today()
+        current_monday = anchor - dt.timedelta(days=anchor.weekday())
+        earliest = current_monday - dt.timedelta(weeks=max(1, weeks) - 1)
+        by_day: dict[str, list[int]] = {}
+        if allowed_types:
+            placeholders = ",".join("?" for _ in allowed_types)
+            start_bucket = f"{earliest.isoformat()} 00:00"
+            end_bucket_excl = f"{(anchor + dt.timedelta(days=1)).isoformat()} 00:00"
+            sql = f"""
+                SELECT SUBSTR(bucket, 1, 10) AS day, adapter_name,
+                       SUM(rx_bytes) AS rx, SUM(tx_bytes) AS tx
+                FROM hourly_usage
+                WHERE bucket >= ? AND bucket < ?
+                  AND adapter_type IN ({placeholders})
+                GROUP BY day, adapter_name
+            """
+            with self.lock:
+                rows = self.conn.execute(sql, [start_bucket, end_bucket_excl, *allowed_types]).fetchall()
+            for r in rows:
+                if r["adapter_name"] in excluded:
+                    continue
+                acc = by_day.setdefault(r["day"], [0, 0])
+                acc[0] += int(r["rx"])
+                acc[1] += int(r["tx"])
+
+        spans_years = earliest.year != anchor.year and weeks > 26
+        series: list[dict[str, Any]] = []
+        for i in range(weeks - 1, -1, -1):
+            wk_start = current_monday - dt.timedelta(weeks=i)
+            wk_end = min(anchor, wk_start + dt.timedelta(days=6))
+            rx = 0
+            tx = 0
+            cur = wk_start
+            while cur <= wk_end:
+                vals = by_day.get(cur.isoformat())
+                if vals:
+                    rx += vals[0]
+                    tx += vals[1]
+                cur += dt.timedelta(days=1)
+            label = wk_start.strftime("%b %d %Y") if spans_years else wk_start.strftime("%b %d")
+            series.append(
+                {
+                    "key": wk_start.isoformat(),
+                    "label": label,
+                    "start": wk_start.isoformat(),
+                    "end": wk_end.isoformat(),
+                    "rx": rx,
+                    "tx": tx,
+                    "total": rx + tx,
+                }
+            )
+        return series
 
     def get_monthly_series(
         self,
@@ -386,15 +456,16 @@ class NetTrackDatabase:
         totals: dict[str, list[int]] = {}
         if allowed_types:
             placeholders = ",".join("?" for _ in allowed_types)
+            start_bucket = f"{month_keys[0][2]}-01 00:00"
             sql = f"""
                 SELECT SUBSTR(bucket, 1, 7) AS ym, adapter_name,
                        SUM(rx_bytes) AS rx, SUM(tx_bytes) AS tx
                 FROM hourly_usage
-                WHERE SUBSTR(bucket, 1, 7) >= ? AND adapter_type IN ({placeholders})
+                WHERE bucket >= ? AND adapter_type IN ({placeholders})
                 GROUP BY ym, adapter_name
             """
             with self.lock:
-                rows = self.conn.execute(sql, [month_keys[0][2], *allowed_types]).fetchall()
+                rows = self.conn.execute(sql, [start_bucket, *allowed_types]).fetchall()
             for r in rows:
                 if r["adapter_name"] in excluded:
                     continue
@@ -584,6 +655,32 @@ class NetTrackDatabase:
             self.conn.execute("DELETE FROM speed_test_history")
             self.conn.commit()
 
+    def prune_old_data(
+        self,
+        retention_days: int = 365,
+        baseline_retention_days: int = 90,
+        today: dt.date | None = None,
+    ) -> dict[str, int]:
+        """Prune historical rows and stale adapter baselines to bound SQLite growth."""
+        anchor = today or dt.date.today()
+        cutoff_date = (anchor - dt.timedelta(days=max(30, int(retention_days)))).isoformat()
+        cutoff_bucket = f"{cutoff_date} 00:00"
+        baseline_cutoff = (anchor - dt.timedelta(days=max(7, int(baseline_retention_days)))).isoformat()
+        deleted: dict[str, int] = {}
+        with self.lock:
+            for tbl, col, val in (
+                ("hourly_usage", "bucket", cutoff_bucket),
+                ("screen_time_hourly", "bucket", cutoff_bucket),
+                ("app_usage_daily", "date", cutoff_date),
+                ("screen_time_apps_daily", "date", cutoff_date),
+                ("alerts", "created_at", cutoff_date),
+                ("adapter_baselines", "updated_at", baseline_cutoff),
+            ):
+                cur = self.conn.execute(f"DELETE FROM {tbl} WHERE {col} < ?", (val,))
+                deleted[tbl] = int(cur.rowcount or 0)
+            self.conn.commit()
+        return deleted
+
     # ------------------------------------------------------------------
     # Speed test history persistence (completed runs only)
     # ------------------------------------------------------------------
@@ -753,6 +850,8 @@ class NetTrackDatabase:
         return result
 
     def get_screen_time_daily(self, start_date: dt.date, end_date: dt.date) -> list[dict[str, Any]]:
+        start_bucket = f"{start_date.isoformat()} 00:00"
+        end_bucket_excl = f"{(end_date + dt.timedelta(days=1)).isoformat()} 00:00"
         with self.lock:
             rows = self.conn.execute(
                 """
@@ -761,22 +860,28 @@ class NetTrackDatabase:
                        SUM(idle_seconds) AS idle_seconds,
                        SUM(sessions) AS sessions
                 FROM screen_time_hourly
-                WHERE SUBSTR(bucket, 1, 10) >= ? AND SUBSTR(bucket, 1, 10) <= ?
+                WHERE bucket >= ? AND bucket < ?
                 GROUP BY day
                 """,
-                (start_date.isoformat(), end_date.isoformat()),
+                (start_bucket, end_bucket_excl),
             ).fetchall()
         by_day = {
             r["day"]: (int(r["active_seconds"] or 0), int(r["idle_seconds"] or 0), int(r["sessions"] or 0))
             for r in rows
         }
         days_count = (end_date - start_date).days + 1
+        spans_years = start_date.year != end_date.year and days_count > 180
         result = []
         for i in range(days_count):
             d = start_date + dt.timedelta(days=i)
             ds = d.isoformat()
             act, idl, sess = by_day.get(ds, (0, 0, 0))
-            label = d.strftime("%a") if days_count <= 7 else d.strftime("%b %d")
+            if days_count <= 7:
+                label = d.strftime("%a")
+            elif spans_years:
+                label = d.strftime("%b %d %Y")
+            else:
+                label = d.strftime("%b %d")
             result.append({
                 "key": ds,
                 "label": label,
@@ -787,6 +892,8 @@ class NetTrackDatabase:
         return result
 
     def get_screen_time_totals(self, start_date: dt.date, end_date: dt.date) -> dict[str, int]:
+        start_bucket = f"{start_date.isoformat()} 00:00"
+        end_bucket_excl = f"{(end_date + dt.timedelta(days=1)).isoformat()} 00:00"
         with self.lock:
             row = self.conn.execute(
                 """
@@ -795,9 +902,9 @@ class NetTrackDatabase:
                        COALESCE(SUM(sessions), 0) AS sessions,
                        COUNT(DISTINCT CASE WHEN active_seconds > 0 THEN SUBSTR(bucket, 1, 10) END) AS active_days
                 FROM screen_time_hourly
-                WHERE SUBSTR(bucket, 1, 10) >= ? AND SUBSTR(bucket, 1, 10) <= ?
+                WHERE bucket >= ? AND bucket < ?
                 """,
-                (start_date.isoformat(), end_date.isoformat()),
+                (start_bucket, end_bucket_excl),
             ).fetchone()
         act = int(row["active_seconds"] or 0)
         idl = int(row["idle_seconds"] or 0)

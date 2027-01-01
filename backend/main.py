@@ -56,7 +56,11 @@ DB_PATH = Path(os.environ.get("NETTRACK_DB_PATH", str(DATA_DIR / "nettrack.db"))
 LOG_PATH = DATA_DIR / "nettrack.log"
 FRONTEND_DIST = _resolve_frontend_dist()
 
-_log_handlers: list[logging.Handler] = [logging.FileHandler(str(LOG_PATH), encoding="utf-8")]
+from logging.handlers import RotatingFileHandler
+
+_log_handlers: list[logging.Handler] = [
+    RotatingFileHandler(str(LOG_PATH), maxBytes=5_000_000, backupCount=3, encoding="utf-8")
+]
 if sys.stderr is not None:
     _log_handlers.append(logging.StreamHandler(sys.stderr))
 
@@ -122,6 +126,13 @@ announcement_svc = AnnouncementService()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    try:
+        pruned = db.prune_old_data()
+        total_pruned = sum(pruned.values())
+        if total_pruned > 0:
+            logger.info("Pruned %d old SQLite row(s): %s", total_pruned, pruned)
+    except Exception as exc:
+        logger.debug("Retention prune skipped: %s", exc)
     collector.start()
     stop_update_loop = threading.Event()
 
@@ -278,27 +289,11 @@ def get_daily_usage(days: int = Query(default=14, ge=1, le=365)) -> dict:
 @app.get("/api/usage/weekly")
 def get_weekly_usage(weeks: int = Query(default=8, ge=1, le=52)) -> dict:
     settings = db.get_settings()
-    allowed = collector.allowed_types(settings)
-    excluded = settings.get("excluded_adapters") or []
-    today = dt.date.today()
-    # Align weeks Monday-Sunday
-    current_monday = today - dt.timedelta(days=today.weekday())
-    series = []
-    for i in range(weeks - 1, -1, -1):
-        wk_start = current_monday - dt.timedelta(weeks=i)
-        wk_end = min(today, wk_start + dt.timedelta(days=6))
-        tot = db.get_totals_between(f"{wk_start.isoformat()} 00:00", f"{wk_end.isoformat()} 23:59", allowed, excluded)
-        series.append(
-            {
-                "key": f"{wk_start.isoformat()}",
-                "label": f"{wk_start.strftime('%b %d')}",
-                "start": wk_start.isoformat(),
-                "end": wk_end.isoformat(),
-                "rx": tot["rx"],
-                "tx": tot["tx"],
-                "total": tot["total"],
-            }
-        )
+    series = db.get_weekly_series(
+        weeks=weeks,
+        allowed_types=collector.allowed_types(settings),
+        excluded_adapters=settings.get("excluded_adapters") or [],
+    )
     rx = sum(r["rx"] for r in series)
     tx = sum(r["tx"] for r in series)
     return {"period": "weekly", "series": series, "summary": {"rx": rx, "tx": tx, "total": rx + tx}}
