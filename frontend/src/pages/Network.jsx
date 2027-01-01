@@ -61,7 +61,7 @@ const ORDERED_STAGES = [
   { key: "done", label: "Done" },
 ];
 
-export default function Network({ live, settings, onSettingsUpdated }) {
+export default function Network({ live, settings, onSettingsUpdated, onLiveUpdated }) {
   const unitMode = settings?.unit_mode || "decimal";
   const [data, setData] = useState({ adapters: [], online: false, latency_ms: null });
   const [showVirtual, setShowVirtual] = useState(false);
@@ -143,6 +143,7 @@ export default function Network({ live, settings, onSettingsUpdated }) {
     try {
       const res = await api.saveSettings({ excluded_adapters: Array.from(existing) });
       onSettingsUpdated?.(res.settings);
+      if (res?.live) onLiveUpdated?.(res.live);
       await loadAdapters();
     } catch (err) {
       setError(err.message);

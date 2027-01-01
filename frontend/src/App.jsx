@@ -116,11 +116,23 @@ export default function App() {
     return () => clearInterval(id);
   }, [fetchAnnouncement]);
 
+  const settingsLoadedRef = React.useRef(false);
+  useEffect(() => {
+    settingsLoadedRef.current = Boolean(settings);
+  }, [settings]);
+
   const pollLive = useCallback(async () => {
     try {
       const data = await api.liveUsage();
       setLive(data);
       setBackendError("");
+      if (!settingsLoadedRef.current) {
+        api.getSettings()
+          .then((s) => {
+            if (s) setSettings(s);
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       setBackendError(err.message);
     }
@@ -266,12 +278,14 @@ export default function App() {
             live={live}
             settings={settings}
             onSettingsUpdated={setSettings}
+            onLiveUpdated={setLive}
           />
         )}
         {activeTab === "settings" && (
           <Settings
             settings={settings}
             onSettingsUpdated={setSettings}
+            onLiveUpdated={setLive}
             initialSection={settingsSection}
             onSectionChange={setSettingsSection}
           />

@@ -1,26 +1,57 @@
 const API_BASE = "";
 
+const DEFAULT_TIMEOUT_MS = 10000;
+
+function formatErrorDetail(detail, fallback) {
+  if (!detail) return fallback;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const msgs = detail.map((item) => item?.msg || (typeof item === "string" ? item : JSON.stringify(item))).filter(Boolean);
+    return msgs.length ? msgs.join("; ") : fallback;
+  }
+  if (typeof detail === "object" && detail.message) return String(detail.message);
+  return fallback;
+}
+
 async function request(path, options = {}) {
   let res;
   const headers = { ...(options.headers || {}) };
   if (options.body && !headers["Content-Type"]) {
     headers["Content-Type"] = "application/json";
   }
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : DEFAULT_TIMEOUT_MS;
+  const controller = new AbortController();
+  const externalSignal = options.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const fetchOptions = { ...options };
+  delete fetchOptions.timeoutMs;
   try {
     res = await fetch(`${API_BASE}${path}`, {
       cache: "no-store",
-      ...options,
+      ...fetchOptions,
       headers,
+      signal: controller.signal,
     });
   } catch (err) {
+    if (err?.name === "AbortError") {
+      throw new Error(externalSignal?.aborted ? "Request cancelled." : "NetTrack backend request timed out.");
+    }
     throw new Error("Cannot reach NetTrack backend at 127.0.0.1:8000. Verify the service is running.");
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
   }
 
   if (!res.ok) {
     let detail = `Request failed (${res.status})`;
     try {
       const body = await res.json();
-      if (body?.detail) detail = body.detail;
+      detail = formatErrorDetail(body?.detail, detail);
     } catch {
       // keep default detail
     }

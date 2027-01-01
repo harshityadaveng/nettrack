@@ -30,10 +30,17 @@ function formatCleanLimit(bytes, unitMode = "decimal") {
   return `${Math.round(val) === val ? val : val.toFixed(1)} ${label}`;
 }
 
+function getLocalDateKey(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 export default function DataUsage({ live, settings, onNavigate }) {
   const unitMode = settings?.unit_mode || "decimal";
   const [period, setPeriod] = useState("daily");
-  const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [selectedDate, setSelectedDate] = useState(() => getLocalDateKey());
   const [stacked, setStacked] = useState(true);
   const [history, setHistory] = useState({ series: [], summary: { rx: 0, tx: 0, total: 0 } });
   const [error, setError] = useState("");

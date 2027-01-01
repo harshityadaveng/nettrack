@@ -117,6 +117,7 @@ function normalizeFormValue(key, val) {
 export default function Settings({
   settings,
   onSettingsUpdated,
+  onLiveUpdated,
   initialSection = "screentime",
   onSectionChange,
 }) {
@@ -264,6 +265,7 @@ export default function Settings({
         screen_time_daily_goal_hours: Math.max(0, Math.min(24, Number(form.screen_time_daily_goal_hours) || 0)),
       });
       onSettingsUpdated?.(res.settings);
+      if (res?.live) onLiveUpdated?.(res.live);
       setForm(res.settings);
       showNotice("Settings saved locally.");
     } catch (err) {
@@ -305,6 +307,7 @@ export default function Settings({
     try {
       const res = await api.saveSettings({ excluded_adapters: remaining });
       onSettingsUpdated?.(res.settings);
+      if (res?.live) onLiveUpdated?.(res.live);
       const updated = await api.adapters();
       setAdapterInfo(updated);
       showNotice(`Re-enabled ${adapterName}.`);
@@ -323,7 +326,8 @@ export default function Settings({
     };
     if (!window.confirm(`Are you sure you want to ${labels[scope]}?`)) return;
     try {
-      await api.reset(scope);
+      const res = await api.reset(scope);
+      if (res?.live) onLiveUpdated?.(res.live);
       showNotice(`Done: ${scope.replace("_", " ")} reset.`);
       await loadAlerts();
     } catch (err) {
