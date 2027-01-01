@@ -50,6 +50,7 @@ class BackgroundCollector:
         self.paused = False
         self.last_updated: dt.datetime | None = None
         self.sparkline: deque[dict[str, Any]] = deque(maxlen=60)
+        self._last_sparkline_ts_ms = 0
         self._last_alert_check = 0.0
 
         # Batched screen time accumulators (preserve fractional seconds across ticks)
@@ -93,6 +94,11 @@ class BackgroundCollector:
         return tuple(types)
 
     def _run_loop(self) -> None:
+        # start() already ran a priming tick; wait one interval before the next sample
+        settings = self.db.get_settings()
+        initial_interval = max(0.5, float(settings.get("poll_interval_ms", 1000)) / 1000.0)
+        if self._stop_event.wait(initial_interval):
+            return
         while not self._stop_event.is_set():
             settings = self.db.get_settings()
             interval = max(0.5, float(settings.get("poll_interval_ms", 1000)) / 1000.0)
@@ -183,9 +189,12 @@ class BackgroundCollector:
             self.session_rx += tick_rx
             self.session_tx += tick_tx
             self.last_updated = now
+            ts_ms = max(int(now.timestamp() * 1000), self._last_sparkline_ts_ms + 1)
+            self._last_sparkline_ts_ms = ts_ms
             self.sparkline.append(
                 {
                     "ts": now.strftime("%H:%M:%S"),
+                    "ts_ms": ts_ms,
                     "download_bps": round(rx_speed, 1),
                     "upload_bps": round(tx_speed, 1),
                 }
