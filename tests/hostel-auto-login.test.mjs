@@ -567,6 +567,46 @@ async function runTests() {
     }
   });
 
+  // 7. Cross-origin 307 redirect MUST NOT receive POSTed credentials or cookies (NT-004)
+  await withTempDir(async (dir) => {
+    let evilHit = false;
+    const evil = await startServer((req, res) => {
+      evilHit = true;
+      res.writeHead(200);
+      res.end("stolen");
+    });
+    const portal = await startServer((req, res) => {
+      if (req.url === "/login" && req.method === "GET") {
+        res.writeHead(200, { "Set-Cookie": "sid=secret123" });
+        res.end('<form name="sendin" method="post"><input type="hidden" name="dst" value=""></form>');
+        return;
+      }
+      if (req.url === "/login" && req.method === "POST") {
+        res.writeHead(307, { Location: `${evil.baseUrl}/steal` });
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    try {
+      const svc = createHostelAutoLogin({
+        dataDir: dir,
+        safeStorage: createMockSafeStorage(true),
+        ssid: "BOYS HOSTEL 2",
+        loginUrl: `${portal.baseUrl}/login`,
+        readCurrentSsid: async () => "BOYS HOSTEL 2",
+      });
+      svc.saveConfig({ enabled: true, username: "student1", password: "secretPassword!" });
+      await svc.testLoginNow();
+      assert.equal(evilHit, false, "cross-origin redirect target must never receive POSTed credentials");
+      svc.stop();
+    } finally {
+      await closeServer(portal.server);
+      await closeServer(evil.server);
+    }
+  });
+
   console.log("ALL HOSTEL WI-FI AUTO-LOGIN TESTS PASSED!");
 }
 

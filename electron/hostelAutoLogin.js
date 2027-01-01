@@ -330,21 +330,36 @@ function defaultHttpRequest({
 
         if (followRedirects > 0 && [301, 302, 303, 307, 308].includes(statusCode) && location) {
           res.resume();
-          let nextUrl;
+          let nextParsed;
           try {
-            nextUrl = new URL(location, url).toString();
+            nextParsed = new URL(location, url);
           } catch {
             return resolve({ statusCode, headers: res.headers, body: "", location, cookies: setCookies });
+          }
+          // Security (NT-004): never follow cross-origin redirects or HTTPS->HTTP downgrades
+          // so portal credentials, Origin/Referer, and session cookies cannot be exfiltrated.
+          const sameOrigin = nextParsed.origin === parsed.origin;
+          const isDowngrade = parsed.protocol === "https:" && nextParsed.protocol !== "https:";
+          if (!sameOrigin || isDowngrade || !["http:", "https:"].includes(nextParsed.protocol)) {
+            return resolve({
+              statusCode,
+              headers: res.headers,
+              body: "",
+              location,
+              cookies: setCookies,
+              blockedRedirect: true,
+            });
           }
           const nextHeaders = { ...headers };
           if (setCookies.length > 0) {
             nextHeaders.Cookie = setCookies.join("; ");
           }
+          const preserveBody = statusCode === 307 || statusCode === 308;
           return defaultHttpRequest({
-            url: nextUrl,
-            method: statusCode === 307 || statusCode === 308 ? method : "GET",
+            url: nextParsed.toString(),
+            method: preserveBody ? method : "GET",
             headers: nextHeaders,
-            body: statusCode === 307 || statusCode === 308 ? body : null,
+            body: preserveBody ? body : null,
             timeoutMs,
             followRedirects: followRedirects - 1,
           })
