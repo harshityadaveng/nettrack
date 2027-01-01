@@ -98,7 +98,7 @@ function cmdPack(args) {
   }
 
   const baseUrl = String(args["base-url"]).replace(/\/+$/, "");
-  const allFiles = collectFiles(srcDir).sort((a, b) => a.rel.localeCompare(b.rel));
+  const allFiles = collectFiles(srcDir).sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   if (allFiles.length === 0) throw new Error(`No files found in ${srcDir}`);
 
   fs.mkdirSync(outDir, { recursive: true });
@@ -144,7 +144,7 @@ function cmdPack(args) {
     packageUrl: `${baseUrl}/manifest.json`,
     packageHash,
     releaseNotes: String(args.notes || ""),
-    requiresRestart: Boolean(args["requires-restart"]),
+    requiresRestart: !["false", "0", "no"].includes(String(args["requires-restart"] ?? "").trim().toLowerCase()) && Boolean(args["requires-restart"]),
     publishedAt: new Date().toISOString(),
     files: manifestFiles,
   };

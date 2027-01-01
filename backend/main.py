@@ -16,9 +16,10 @@ from pathlib import Path
 from typing import Literal
 
 import json
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from database import DEFAULT_DB_PATH, NetTrackDatabase, compute_billing_cycle
@@ -55,7 +56,11 @@ DB_PATH = Path(os.environ.get("NETTRACK_DB_PATH", str(DATA_DIR / "nettrack.db"))
 LOG_PATH = DATA_DIR / "nettrack.log"
 FRONTEND_DIST = _resolve_frontend_dist()
 
-_log_handlers: list[logging.Handler] = [logging.FileHandler(str(LOG_PATH), encoding="utf-8")]
+from logging.handlers import RotatingFileHandler
+
+_log_handlers: list[logging.Handler] = [
+    RotatingFileHandler(str(LOG_PATH), maxBytes=5_000_000, backupCount=3, encoding="utf-8")
+]
 if sys.stderr is not None:
     _log_handlers.append(logging.StreamHandler(sys.stderr))
 
@@ -121,6 +126,13 @@ announcement_svc = AnnouncementService()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    try:
+        pruned = db.prune_old_data()
+        total_pruned = sum(pruned.values())
+        if total_pruned > 0:
+            logger.info("Pruned %d old SQLite row(s): %s", total_pruned, pruned)
+    except Exception as exc:
+        logger.debug("Retention prune skipped: %s", exc)
     collector.start()
     stop_update_loop = threading.Event()
 
@@ -155,19 +167,53 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+_ACTIVE_PORT = str(os.environ.get("NETTRACK_PORT", "8000")).strip() or "8000"
+ALLOWED_LOCAL_ORIGINS = {
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+    f"http://127.0.0.1:{_ACTIVE_PORT}",
+    f"http://localhost:{_ACTIVE_PORT}",
+}
+
+# Defend against DNS rebinding attacks targeting localhost
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=["127.0.0.1", "localhost", "::1"],
+)
+
 # Restrict CORS strictly to local development / packaged localhost origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://127.0.0.1:5173",
-        "http://localhost:5173",
-        "http://127.0.0.1:8000",
-        "http://localhost:8000",
-    ],
+    allow_origins=sorted(ALLOWED_LOCAL_ORIGINS),
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
+
+
+@app.middleware("http")
+async def security_and_csrf_middleware(request: Request, call_next):
+    # Reject cross-origin state-changing requests (blocks simple-request CSRF & no-cors fetches)
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        origin = request.headers.get("origin")
+        fetch_site = (request.headers.get("sec-fetch-site") or "").lower()
+        if origin and origin not in ALLOWED_LOCAL_ORIGINS:
+            return JSONResponse(
+                {"detail": "Cross-origin state-changing requests are forbidden."},
+                status_code=403,
+            )
+        if fetch_site == "cross-site":
+            return JSONResponse(
+                {"detail": "Cross-site state-changing requests are forbidden."},
+                status_code=403,
+            )
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
 
 
 def _date_window(days: int) -> tuple[dt.date, dt.date]:
@@ -243,27 +289,11 @@ def get_daily_usage(days: int = Query(default=14, ge=1, le=365)) -> dict:
 @app.get("/api/usage/weekly")
 def get_weekly_usage(weeks: int = Query(default=8, ge=1, le=52)) -> dict:
     settings = db.get_settings()
-    allowed = collector.allowed_types(settings)
-    excluded = settings.get("excluded_adapters") or []
-    today = dt.date.today()
-    # Align weeks Monday-Sunday
-    current_monday = today - dt.timedelta(days=today.weekday())
-    series = []
-    for i in range(weeks - 1, -1, -1):
-        wk_start = current_monday - dt.timedelta(weeks=i)
-        wk_end = min(today, wk_start + dt.timedelta(days=6))
-        tot = db.get_totals_between(f"{wk_start.isoformat()} 00:00", f"{wk_end.isoformat()} 23:59", allowed, excluded)
-        series.append(
-            {
-                "key": f"{wk_start.isoformat()}",
-                "label": f"{wk_start.strftime('%b %d')}",
-                "start": wk_start.isoformat(),
-                "end": wk_end.isoformat(),
-                "rx": tot["rx"],
-                "tx": tot["tx"],
-                "total": tot["total"],
-            }
-        )
+    series = db.get_weekly_series(
+        weeks=weeks,
+        allowed_types=collector.allowed_types(settings),
+        excluded_adapters=settings.get("excluded_adapters") or [],
+    )
     rx = sum(r["rx"] for r in series)
     tx = sum(r["tx"] for r in series)
     return {"period": "weekly", "series": series, "summary": {"rx": rx, "tx": tx, "total": rx + tx}}
@@ -377,6 +407,9 @@ def get_screentime_summary(
         anchor = dt.date.fromisoformat(date) if date else dt.date.today()
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
+    max_anchor = dt.date.today() + dt.timedelta(days=1)
+    if anchor < dt.date(2000, 1, 1) or anchor > max_anchor:
+        raise HTTPException(status_code=400, detail="Date out of supported range.")
 
     if range == "7d":
         start = anchor - dt.timedelta(days=6)
@@ -394,12 +427,10 @@ def get_screentime_summary(
     daily = db.get_screen_time_daily(start, anchor)
     apps = db.get_screen_time_apps(start.isoformat(), anchor.isoformat())
 
-    active_days = max(1, totals["active_days"]) if totals["active_seconds"] > 0 else 0
-    daily_avg_seconds = int(totals["active_seconds"] / active_days) if active_days > 0 else 0
     goal_hours = float(settings.get("screen_time_daily_goal_hours", 0.0) or 0.0)
-    goal_seconds = int(goal_hours * 3600)
+    goal_seconds = round(goal_hours * 3600)
     today_tot = db.get_screen_time_totals(anchor, anchor) if range != "today" else totals
-    goal_pct = round((today_tot["active_seconds"] / goal_seconds) * 100.0, 2) if goal_seconds > 0 else 0.0
+    today_active = int(today_tot["active_seconds"])
 
     # Include un-flushed in-memory seconds when viewing today so the live view stays smooth
     status = collector.screen_time.get_status_info()
@@ -414,9 +445,13 @@ def get_screentime_summary(
                 "idle_seconds": totals["idle_seconds"] + pending_idle,
                 "total_seconds": totals["total_seconds"] + pending_active + pending_idle,
             }
-            if goal_seconds > 0:
-                base_today_act = today_tot["active_seconds"] + pending_active
-                goal_pct = round((base_today_act / goal_seconds) * 100.0, 2)
+            today_active += pending_active
+
+    active_days = max(1, totals["active_days"]) if totals["active_seconds"] > 0 else 0
+    daily_avg_seconds = int(totals["active_seconds"] / active_days) if active_days > 0 else 0
+    goal_pct = round((today_active / goal_seconds) * 100.0, 2) if goal_seconds > 0 else 0.0
+    goal_remaining = max(0, goal_seconds - today_active) if goal_seconds > 0 else 0
+    goal_over = max(0, today_active - goal_seconds) if goal_seconds > 0 else 0
 
     return {
         "range": range,
@@ -425,12 +460,24 @@ def get_screentime_summary(
         "end": anchor.isoformat(),
         "span_days": span_days,
         "status": status,
+        "today_goal": {
+            "active_seconds": today_active,
+            "goal_seconds": goal_seconds,
+            "goal_hours": goal_hours,
+            "pct": goal_pct,
+            "remaining_seconds": goal_remaining,
+            "over_seconds": goal_over,
+        },
         "totals": {
             **totals,
+            "active_days": active_days,
             "daily_avg_seconds": daily_avg_seconds,
             "daily_goal_seconds": goal_seconds,
             "daily_goal_hours": goal_hours,
+            "today_active_seconds": today_active,
             "goal_pct": goal_pct,
+            "goal_remaining_seconds": goal_remaining,
+            "goal_over_seconds": goal_over,
         },
         "hourly": hourly,
         "daily": daily,
@@ -448,6 +495,8 @@ def get_settings() -> dict:
 def update_settings(patch: SettingsUpdate) -> dict:
     data = patch.model_dump(exclude_none=True)
     updated = db.update_settings(data)
+    if "etw_enabled" in data:
+        collector.reconfigure_etw(bool(updated.get("etw_enabled", True)))
     return {"settings": updated, "live": collector.get_live_snapshot()}
 
 
@@ -542,8 +591,15 @@ def stream_speedtest(
     opts = _resolve_speedtest_options(settings, server_id=server_id, duration_mode=duration_mode, repeats=repeats)
 
     def event_gen():
-        for ev in speedtest_manager.run_stream(exclude_server_id=exclude_server_id, **opts):
-            yield f"data: {json.dumps(ev)}\n\n"
+        completed = False
+        try:
+            for ev in speedtest_manager.run_stream(exclude_server_id=exclude_server_id, **opts):
+                if ev.get("phase") in ("done", "complete", "cancelled", "error"):
+                    completed = True
+                yield f"data: {json.dumps(ev)}\n\n"
+        finally:
+            if not completed:
+                speedtest_manager.cancel_active()
 
     return StreamingResponse(
         event_gen(),
@@ -560,6 +616,7 @@ def stream_speedtest(
 def export_csv(
     scope: Literal["usage", "apps", "screentime"] = Query(default="usage"),
     days: int = Query(default=30, ge=1, le=365),
+    include_excluded: bool = Query(default=False, description="Include excluded/filtered adapters in usage CSV"),
 ) -> Response:
     today = dt.date.today()
     start = today - dt.timedelta(days=days - 1)
@@ -573,6 +630,11 @@ def export_csv(
         filename = f"nettrack-screentime-{today.isoformat()}.csv"
     else:
         rows = db.export_rows(f"{start.isoformat()} 00:00", f"{today.isoformat()} 23:59")
+        if not include_excluded:
+            settings = db.get_settings()
+            allowed = set(collector.allowed_types(settings))
+            excluded = set(settings.get("excluded_adapters") or [])
+            rows = [r for r in rows if r.get("adapter_type") in allowed and r.get("adapter_name") not in excluded]
         csv_text = build_usage_csv(rows)
         filename = f"nettrack-usage-{today.isoformat()}.csv"
     return Response(
@@ -639,11 +701,14 @@ if FRONTEND_DIST.is_dir():
 
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str):
-        candidate = (FRONTEND_DIST / full_path).resolve()
-        if full_path and str(candidate).startswith(str(FRONTEND_DIST.resolve())) and candidate.is_file():
+        if full_path == "api" or full_path.startswith("api/"):
+            return JSONResponse({"detail": "API endpoint not found."}, status_code=404)
+        dist_root = FRONTEND_DIST.resolve()
+        candidate = (dist_root / full_path).resolve()
+        if full_path and candidate.is_relative_to(dist_root) and candidate.is_file():
             return FileResponse(str(candidate))
         return FileResponse(
-            str(FRONTEND_DIST / "index.html"),
+            str(dist_root / "index.html"),
             headers={
                 "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
                 "Pragma": "no-cache",

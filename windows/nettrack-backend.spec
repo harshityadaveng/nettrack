@@ -7,9 +7,11 @@ repo_root = Path(SPECPATH).parent
 backend_dir = repo_root / "backend"
 frontend_dist = repo_root / "frontend" / "dist"
 
-datas = []
-if frontend_dist.exists():
-    datas.append((str(frontend_dist), "frontend/dist"))
+if not frontend_dist.exists():
+    raise FileNotFoundError(
+        f"Missing built frontend assets at {frontend_dist}. Run 'npm run build' in frontend/ first."
+    )
+datas = [(str(frontend_dist), "frontend/dist")]
 
 a = Analysis(
     [str(backend_dir / "backend_entry.py")],

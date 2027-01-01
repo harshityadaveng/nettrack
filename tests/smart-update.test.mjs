@@ -15,6 +15,7 @@ const {
   validateSvgSafety,
   validateSafeRelativePath,
   validateManifest,
+  compareSemver,
 } = require("../electron/updateCrypto.js");
 const { createSmartUpdater } = require("../electron/smartUpdater.js");
 const { createMajorUpdater } = require("../electron/majorUpdater.js");
@@ -308,7 +309,7 @@ async function runTests() {
     const pkg = JSON.parse(fs.readFileSync(path.resolve("electron/package.json"), "utf8"));
     const verPy = fs.readFileSync(path.resolve("backend/version.py"), "utf8");
     const iss = fs.readFileSync(path.resolve("windows/installer.iss"), "utf8");
-    assert.strictEqual(pkg.version, "1.0.18-beta.4");
+    assert.strictEqual(pkg.version, "1.0.18-beta.5");
     assert.ok(verPy.includes(`APP_VERSION = "${pkg.version}"`));
     assert.ok(iss.includes(`#define MyAppVersion "${pkg.version}"`));
 
@@ -371,7 +372,83 @@ async function runTests() {
     await fbMgr.installUpdate();
     assert.strictEqual(fbBeforeInstall, true, "onBeforeQuitAndInstall must run in Inno Setup fallback mode!");
 
-    console.log("ALL 15 SMART UPDATE & SECURITY TEST SUITES PASSED!");
+    // 16. SemVer 2.0 numeric prerelease ordering (NT-007)
+    assert.strictEqual(compareSemver("1.0.18-beta.10", "1.0.18-beta.2"), 1);
+    assert.strictEqual(compareSemver("1.0.18-beta.2", "1.0.18-beta.10"), -1);
+    assert.strictEqual(compareSemver("1.0.18-beta.10", "1.0.18-rc.1"), -1);
+    assert.strictEqual(compareSemver("1.0.18-rc.1", "1.0.18"), -1);
+    assert.strictEqual(compareSemver("1.0.18-1", "1.0.18-alpha"), -1);
+    assert.strictEqual(compareSemver("1.0.18-beta", "1.0.18-beta.1"), -1);
+
+    // 17. Deterministic code-unit packageHash independent of order (NT-008)
+    const hA = computePackageHash([
+      { path: "assets/B.png", sha256: "a".repeat(64), size: 10 },
+      { path: "assets/a.png", sha256: "b".repeat(64), size: 20 },
+    ]);
+    const hB = computePackageHash([
+      { path: "assets/a.png", sha256: "b".repeat(64), size: 20 },
+      { path: "assets/B.png", sha256: "a".repeat(64), size: 10 },
+    ]);
+    assert.strictEqual(hA, hB);
+    // In code-unit order "assets/B.png" (66) < "assets/a.png" (97)
+    const expectedCodeUnit = crypto
+      .createHash("sha256")
+      .update(
+        JSON.stringify([
+          { path: "assets/B.png", sha256: "a".repeat(64), size: 10 },
+          { path: "assets/a.png", sha256: "b".repeat(64), size: 20 },
+        ])
+      )
+      .digest("hex");
+    assert.strictEqual(hA, expectedCodeUnit);
+
+    // 18. getActiveAssetDataUrl verifies manifest signature, membership & SHA-256 (NT-009)
+    {
+      const kp18 = makeKeypair();
+      const dir18 = path.join(tmpRoot, "asset-verify");
+      const curDir18 = path.join(dir18, "smart-update", "current");
+      fs.mkdirSync(path.join(curDir18, "assets"), { recursive: true });
+      const goodSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"></svg>', "utf8");
+      const extraSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>', "utf8");
+      fs.writeFileSync(path.join(curDir18, "assets", "ok.svg"), goodSvg);
+      fs.writeFileSync(path.join(curDir18, "assets", "unlisted.svg"), extraSvg);
+      const files18 = [{ path: "assets/ok.svg", url: "https://example.com/ok.svg", sha256: sha256Hex(goodSvg), size: goodSvg.length }];
+      const manifest18 = {
+        schemaVersion: 1,
+        updateId: "asset-test-1",
+        version: "1.0.1",
+        type: "minor",
+        minAppVersion: "1.0.0",
+        compatibleAppVersions: ">=1.0.0",
+        publishedAt: new Date().toISOString(),
+        requiresRestart: false,
+        files: files18,
+        packageHash: computePackageHash(files18),
+      };
+      manifest18.signature = crypto.sign(null, manifestSigningPayload(manifest18), kp18.privateKey).toString("base64");
+      fs.writeFileSync(path.join(curDir18, "manifest.json"), JSON.stringify(manifest18));
+      const su18 = createSmartUpdater({
+        dataDir: dir18,
+        appVersion: "1.0.18-beta.4",
+        publicKeyPem: kp18.publicKey,
+        manifestUrl: "https://example.invalid/manifest.json",
+      });
+      assert.ok(su18.getActiveAssetDataUrl("assets/ok.svg")?.startsWith("data:image/svg+xml;base64,"));
+      assert.strictEqual(su18.getActiveAssetDataUrl("assets/unlisted.svg"), null, "unlisted asset must be rejected");
+      // Tamper with signed asset on disk
+      fs.writeFileSync(path.join(curDir18, "assets", "ok.svg"), Buffer.from("<svg><rect/></svg>", "utf8"));
+      assert.strictEqual(su18.getActiveAssetDataUrl("assets/ok.svg"), null, "tampered asset must be rejected");
+    }
+
+    // 19. syncSchedule() must not clear startupTimer (NT-010)
+    {
+      const src = fs.readFileSync(path.join(process.cwd(), "electron", "smartUpdater.js"), "utf8");
+      const syncFn = src.match(/function syncSchedule\(\) \{[\s\S]*?\n  \}/);
+      assert.ok(syncFn, "syncSchedule function must exist");
+      assert.strictEqual(syncFn[0].includes("clearTimers()"), false, "syncSchedule must not cancel startupTimer via clearTimers()");
+    }
+
+    console.log("ALL 19 SMART UPDATE & SECURITY TEST SUITES PASSED!");
   } finally {
     server.close();
     fs.rmSync(tmpRoot, { recursive: true, force: true });

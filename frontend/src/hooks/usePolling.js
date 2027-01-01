@@ -10,14 +10,25 @@ export function usePolling(callback, intervalMs, enabled = true) {
   useEffect(() => {
     if (!enabled || intervalMs <= 0) return undefined;
     let active = true;
-    const run = () => {
-      if (active) savedCallback.current();
+    let timerId = null;
+
+    const run = async () => {
+      if (!active) return;
+      try {
+        await savedCallback.current();
+      } catch {
+        // callers normally handle errors; swallow here to keep schedule alive
+      } finally {
+        if (active) {
+          timerId = setTimeout(run, intervalMs);
+        }
+      }
     };
+
     run();
-    const id = setInterval(run, intervalMs);
     return () => {
       active = false;
-      clearInterval(id);
+      if (timerId !== null) clearTimeout(timerId);
     };
   }, [intervalMs, enabled]);
 }

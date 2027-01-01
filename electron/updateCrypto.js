@@ -9,7 +9,7 @@ const {
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 const UPDATE_ID_RE = /^[A-Za-z0-9._-]{3,80}$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
-const BASE64_RE = /^[A-Za-z0-9+/=_-]{16,512}$/;
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SAFE_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$/;
 const ALLOWED_EXTENSIONS = new Set([".css", ".json", ".svg", ".png", ".jpg", ".jpeg", ".webp"]);
 const ALLOWED_FEATURE_FLAGS = new Set([
@@ -79,7 +79,7 @@ function sha256Hex(buffer) {
 function computePackageHash(files) {
   const normalized = [...files]
     .map((f) => ({ path: f.path, sha256: String(f.sha256).toLowerCase(), size: Number(f.size) }))
-    .sort((a, b) => a.path.localeCompare(b.path));
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return sha256Hex(canonicalJsonBytes(normalized));
 }
 
@@ -87,8 +87,8 @@ function verifyEd25519Signature(manifest, publicKeyPem) {
   if (!isPublicKeyConfigured(publicKeyPem)) {
     return { ok: false, reason: "Signing public key is not configured." };
   }
-  const sig = manifest?.signature;
-  if (typeof sig !== "string" || !BASE64_RE.test(sig.trim())) {
+  const sig = typeof manifest?.signature === "string" ? manifest.signature.trim() : "";
+  if (sig.length < 16 || sig.length > 512 || sig.length % 4 !== 0 || !BASE64_RE.test(sig)) {
     return { ok: false, reason: "Missing or malformed digital signature." };
   }
   try {
@@ -117,6 +117,32 @@ function parseSemver(version) {
   };
 }
 
+function comparePrerelease(aPre, bPre) {
+  if (aPre === bPre) return 0;
+  if (!aPre) return 1; // stable > prerelease
+  if (!bPre) return -1; // prerelease < stable
+  const aParts = aPre.split(".");
+  const bParts = bPre.split(".");
+  const len = Math.min(aParts.length, bParts.length);
+  for (let i = 0; i < len; i++) {
+    const x = aParts[i];
+    const y = bParts[i];
+    if (x === y) continue;
+    const xNum = /^\d+$/.test(x);
+    const yNum = /^\d+$/.test(y);
+    if (xNum && yNum) {
+      const xn = Number(x);
+      const yn = Number(y);
+      if (xn !== yn) return xn < yn ? -1 : 1;
+      continue;
+    }
+    if (xNum !== yNum) return xNum ? -1 : 1; // numeric < non-numeric per SemVer 2.0
+    return x < y ? -1 : 1;
+  }
+  if (aParts.length === bParts.length) return 0;
+  return aParts.length < bParts.length ? -1 : 1;
+}
+
 function compareSemver(a, b) {
   const pa = parseSemver(a);
   const pb = parseSemver(b);
@@ -124,10 +150,7 @@ function compareSemver(a, b) {
   if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
   if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
   if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
-  if (pa.prerelease === pb.prerelease) return 0;
-  if (!pa.prerelease) return 1;
-  if (!pb.prerelease) return -1;
-  return pa.prerelease < pb.prerelease ? -1 : 1;
+  return comparePrerelease(pa.prerelease, pb.prerelease);
 }
 
 function matchesSinglePattern(version, pattern) {
@@ -201,6 +224,10 @@ function validateSafeRelativePath(relPath) {
   if (segments.some((s) => !s || s === "." || s === "..")) {
     return { ok: false, reason: `Path traversal rejected: ${relPath}` };
   }
+  const winReserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+  if (segments.some((s) => winReserved.test(s))) {
+    return { ok: false, reason: `Reserved filename rejected: ${relPath}` };
+  }
   const normalized = path.posix.normalize(raw);
   const ext = path.posix.extname(normalized).toLowerCase();
   if (!ALLOWED_EXTENSIONS.has(ext)) {
@@ -220,6 +247,8 @@ function validateCssSafety(cssText) {
     { re: /behavior\s*:/i, reason: "CSS behavior property is forbidden." },
     { re: /-moz-binding\s*:/i, reason: "CSS -moz-binding property is forbidden." },
     { re: /<\/?script/i, reason: "Script tags are forbidden inside CSS." },
+    { re: /<\/style/i, reason: "Style closing tags are forbidden inside CSS." },
+    { re: /\\[0-9a-f]{1,6}/i, reason: "CSS hex escapes are forbidden in hot updates." },
     { re: /url\s*\(\s*['"]?\s*(?:https?:)?\/\//i, reason: "External url() references are forbidden in CSS." },
   ];
   for (const rule of forbidden) {

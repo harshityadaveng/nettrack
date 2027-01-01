@@ -58,6 +58,17 @@ def send_windows_toast(title: str, message: str) -> None:
         logger.debug("Toast notification skipped: %s", exc)
 
 
+def _build_milestones(settings: dict[str, Any]) -> tuple[int, ...]:
+    levels = set(MILESTONES)
+    try:
+        warn = int(round(float(settings.get("warning_pct", 0))))
+        if 10 <= warn <= 100:
+            levels.add(warn)
+    except (TypeError, ValueError):
+        pass
+    return tuple(sorted(levels))
+
+
 def evaluate_alerts(
     db: NetTrackDatabase,
     settings: dict[str, Any],
@@ -66,10 +77,11 @@ def evaluate_alerts(
     monthly_used: int,
     monthly_key: str,
 ) -> list[dict[str, Any]]:
-    """Check 50%, 75%, 90%, and 100% thresholds for daily and monthly limits."""
+    """Check milestone thresholds (50/75/90/100% plus configured warning_pct) for daily and monthly limits."""
     unit_mode = settings.get("unit_mode", "decimal")
     div = 1024**3 if unit_mode == "binary" else 1000**3
     notify = bool(settings.get("notifications_enabled", True))
+    milestones = _build_milestones(settings)
     triggered: list[dict[str, Any]] = []
 
     checks = [
@@ -79,13 +91,15 @@ def evaluate_alerts(
 
     for period_type, period_key, used, limit_bytes in checks:
         if limit_bytes <= 0:
+            db.auto_acknowledge_below_threshold(period_type, period_key, -1.0)
             continue
         pct = (used / limit_bytes) * 100.0
-        for milestone in MILESTONES:
+        db.auto_acknowledge_below_threshold(period_type, period_key, pct)
+        for milestone in milestones:
             if pct >= milestone:
                 msg = (
-                    f"{period_type.capitalize()} usage reached {milestone}% "
-                    f"({_format_gb(used, unit_mode)} of {_format_gb(limit_bytes, unit_mode)}). "
+                    f"{period_type.capitalize()} usage crossed the {milestone}% milestone "
+                    f"(at {pct:.1f}%: {_format_gb(used, unit_mode)} of {_format_gb(limit_bytes, unit_mode)}). "
                     "Monitoring continues (traffic is not blocked)."
                 )
                 row = db.record_alert_if_new(period_type, period_key, milestone, used, limit_bytes, msg)

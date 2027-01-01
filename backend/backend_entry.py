@@ -34,6 +34,20 @@ def run() -> int:
         log_config=None,
     )
     server = uvicorn.Server(config)
+
+    def _graceful_shutdown() -> None:
+        import threading
+        import time
+
+        server.should_exit = True
+
+        def _watchdog() -> None:
+            time.sleep(8.0)
+            os._exit(0)
+
+        threading.Thread(target=_watchdog, name="nettrack-shutdown-watchdog", daemon=True).start()
+
+    backend_main.set_shutdown_callback(_graceful_shutdown)
     server.run()
     return 0
 

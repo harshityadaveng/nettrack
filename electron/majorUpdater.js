@@ -22,6 +22,7 @@ function createMajorUpdater({
   const autoUpdater = loadElectronUpdater(injectedUpdater);
   let usingElectronUpdater = Boolean(autoUpdater && (isPackaged || injectedUpdater));
   let fallbackTriggeredForCheck = false;
+  let fallbackPromise = null;
   let lastForceFlag = false;
 
   let state = {
@@ -106,13 +107,13 @@ function createMajorUpdater({
     autoUpdater.on("error", (err) => {
       const msg = err?.message || "Major update error.";
       // Inno Setup releases do not publish NSIS latest.yml; switch cleanly to fallback without hanging.
-      const isMissingFeed = /latest\.yml|404|Cannot find channel/i.test(msg);
+      const isMissingFeed = /latest\.yml|Cannot find channel|\b404\b.*(?:latest\.yml|channel|feed)/i.test(msg);
       if (isMissingFeed && backendFallback?.check) {
         if (!fallbackTriggeredForCheck) {
           fallbackTriggeredForCheck = true;
           usingElectronUpdater = false;
           state.provider = "inno-setup-fallback";
-          checkViaFallback(lastForceFlag).catch(() => {});
+          fallbackPromise = checkViaFallback(lastForceFlag).catch(() => ({ ...state }));
         }
         return;
       }
@@ -133,9 +134,13 @@ function createMajorUpdater({
   async function checkForUpdates(force = false) {
     lastForceFlag = Boolean(force);
     fallbackTriggeredForCheck = false;
+    fallbackPromise = null;
     if (usingElectronUpdater) {
       try {
         await autoUpdater.checkForUpdates();
+        if (fallbackPromise) {
+          return await fallbackPromise;
+        }
         // Guard against electron-updater swallowing a missing-feed error and leaving status stuck at "checking"
         if (usingElectronUpdater && state.status === "checking" && backendFallback?.check && !fallbackTriggeredForCheck) {
           fallbackTriggeredForCheck = true;
@@ -145,6 +150,9 @@ function createMajorUpdater({
         }
         return { ...state };
       } catch (err) {
+        if (fallbackPromise) {
+          return await fallbackPromise;
+        }
         if (backendFallback?.check && !fallbackTriggeredForCheck) {
           fallbackTriggeredForCheck = true;
           usingElectronUpdater = false;

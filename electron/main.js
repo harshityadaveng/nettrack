@@ -14,6 +14,28 @@ nativeTheme.themeSource = "dark";
 const HOST = process.env.NETTRACK_HOST || "127.0.0.1";
 const PORT = Number(process.env.NETTRACK_PORT || "8000");
 const DASHBOARD_URL = `http://${HOST}:${PORT}`;
+const DASHBOARD_ORIGIN = new URL(DASHBOARD_URL).origin;
+
+function isDashboardUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl) return false;
+  try {
+    return new URL(rawUrl).origin === DASHBOARD_ORIGIN;
+  } catch {
+    return false;
+  }
+}
+
+function safeOpenExternal(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl) return;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      shell.openExternal(parsed.toString()).catch(() => {});
+    }
+  } catch {
+    // ignore malformed URLs
+  }
+}
 
 let mainWindow = null;
 let tray = null;
@@ -152,6 +174,7 @@ function httpPostJson(urlPath, payload) {
         resolve(res.statusCode);
       }
     );
+    req.on("timeout", () => req.destroy(new Error("timeout")));
     req.on("error", reject);
     req.write(body);
     req.end();
@@ -214,6 +237,10 @@ function startBackend() {
     },
   });
 
+  backendProc.on("error", () => {
+    backendProc = null;
+  });
+
   backendProc.on("exit", () => {
     backendProc = null;
   });
@@ -228,10 +255,11 @@ function stopBackend() {
       const args = isInstallingUpdate
         ? ["/PID", String(pid), "/F"]
         : ["/PID", String(pid), "/T", "/F"];
-      spawn("taskkill", args, {
+      const tk = spawn("taskkill", args, {
         windowsHide: true,
         stdio: "ignore",
       });
+      tk.on("error", () => {});
     } else {
       backendProc.kill("SIGTERM");
     }
@@ -390,9 +418,14 @@ function syncPollTimer() {
   pollTimer = setInterval(refreshTrayStats, desiredMs);
 }
 
+let refreshInFlight = false;
+
 async function refreshTrayStats() {
+  if (refreshInFlight || isSystemSuspended) return;
+  refreshInFlight = true;
   try {
     const live = await httpGetJson("/api/usage/live", 1800);
+    if (isSystemSuspended) return;
     // If the built-in updater launched the silent Inno Setup installer, quit cleanly WITHOUT /T!
     if (live?.update?.status === "installing") {
       isInstallingUpdate = true;
@@ -440,6 +473,8 @@ async function refreshTrayStats() {
   } catch {
     // Backend unavailable — show honest 0 B/s instead of stale or fabricated values
     widgetManager?.updateSpeed({ download_bps: 0, upload_bps: 0 });
+  } finally {
+    refreshInFlight = false;
   }
 }
 
@@ -473,22 +508,18 @@ function createMainWindow(hash = "") {
 
   // Open external links (e.g., GitHub Release Notes) in the system browser
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith("http://") || url.startsWith("https://")) {
-      if (!url.startsWith(DASHBOARD_URL)) {
-        shell.openExternal(url);
-        return { action: "deny" };
-      }
+    if (isDashboardUrl(url)) {
+      return { action: "allow" };
     }
-    return { action: "allow" };
+    safeOpenExternal(url);
+    return { action: "deny" };
   });
 
   // Never navigate the main dashboard renderer to an external origin
   mainWindow.webContents.on("will-navigate", (event, url) => {
-    if (url && !url.startsWith(DASHBOARD_URL)) {
+    if (!isDashboardUrl(url)) {
       event.preventDefault();
-      if (url.startsWith("http://") || url.startsWith("https://")) {
-        shell.openExternal(url);
-      }
+      safeOpenExternal(url);
     }
   });
 
@@ -531,66 +562,58 @@ function showMainWindow(hash = "") {
 
 const startHidden = process.argv.includes("--hidden") || process.argv.includes("--no-browser");
 
-ipcMain.handle("nettrack:hide-window", () => {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+function isMainSender(event) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (!event || event.sender !== mainWindow.webContents) return false;
+  const senderUrl = event.senderFrame?.url || event.sender.getURL?.() || "";
+  return isDashboardUrl(senderUrl);
+}
+
+ipcMain.handle("nettrack:hide-window", (event) => {
+  if (!isMainSender(event)) return;
+  mainWindow.hide();
 });
-ipcMain.handle("nettrack:quit", () => {
+ipcMain.handle("nettrack:quit", (event) => {
+  if (!isMainSender(event)) return;
   isQuitting = true;
   app.quit();
 });
-ipcMain.handle("nettrack:open-data-folder", () => shell.openPath(getDataDir()));
+ipcMain.handle("nettrack:open-data-folder", (event) => {
+  if (!isMainSender(event)) return "";
+  return shell.openPath(getDataDir());
+});
 ipcMain.handle("nettrack:get-widget-enabled", (event) => {
-  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
-    return false;
-  }
+  if (!isMainSender(event)) return false;
   return Boolean(widgetManager?.isEnabled());
 });
 ipcMain.handle("nettrack:set-widget-enabled", (event, enabled) => {
-  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
-    return Boolean(widgetManager?.isEnabled());
-  }
+  if (!isMainSender(event)) return false;
   return widgetManager ? widgetManager.setEnabled(Boolean(enabled)) : false;
 });
 ipcMain.handle("nettrack:get-widget-config", (event) => {
-  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
-    return null;
-  }
+  if (!isMainSender(event)) return null;
   return widgetManager ? widgetManager.getConfig() : null;
 });
 ipcMain.handle("nettrack:update-widget-config", (event, patch) => {
-  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
-    return widgetManager ? widgetManager.getConfig() : null;
-  }
+  if (!isMainSender(event)) return null;
   return widgetManager ? widgetManager.updateConfig(patch) : null;
 });
 ipcMain.handle("nettrack:reset-widget-position", (event) => {
-  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
-    return null;
-  }
+  if (!isMainSender(event)) return null;
   return widgetManager ? widgetManager.resetPosition() : null;
 });
 ipcMain.handle("nettrack:reset-widget-size", (event) => {
-  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
-    return null;
-  }
+  if (!isMainSender(event)) return null;
   return widgetManager ? widgetManager.resetSize() : null;
 });
 ipcMain.handle("nettrack:get-launch-with-windows", (event) => {
-  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
-    return false;
-  }
+  if (!isMainSender(event)) return false;
   return startupManager.isEnabled();
 });
 ipcMain.handle("nettrack:set-launch-with-windows", (event, enabled) => {
-  if (mainWindow && !mainWindow.isDestroyed() && event.sender !== mainWindow.webContents) {
-    return false;
-  }
+  if (!isMainSender(event)) return false;
   return startupManager.setEnabled(Boolean(enabled));
 });
-
-function isMainSender(event) {
-  return !mainWindow || mainWindow.isDestroyed() || event.sender === mainWindow.webContents;
-}
 
 ipcMain.handle("smart-update:get-status", (event) => {
   if (!isMainSender(event)) return null;
@@ -670,6 +693,25 @@ app.whenReady().then(async () => {
     await session.defaultSession.clearCache();
   } catch {
     // non-fatal
+  }
+
+  // Deny all unused browser permissions (camera, mic, geolocation, notifications, etc.)
+  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
+
+  if (app.isPackaged) {
+    const prodCsp = `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ${DASHBOARD_ORIGIN}; object-src 'none'; base-uri 'self'; frame-ancestors 'none';`;
+    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+      if (isDashboardUrl(details.url)) {
+        const headers = { ...(details.responseHeaders || {}) };
+        for (const k of Object.keys(headers)) {
+          if (k.toLowerCase() === "content-security-policy") delete headers[k];
+        }
+        headers["Content-Security-Policy"] = [prodCsp];
+        return callback({ responseHeaders: headers });
+      }
+      return callback({ responseHeaders: details.responseHeaders });
+    });
   }
 
   smartUpdater = createSmartUpdater({
@@ -790,6 +832,13 @@ app.whenReady().then(async () => {
     refreshTrayStats();
     syncPollTimer();
   });
+  powerMonitor.on("lock-screen", () => {
+    isSystemSuspended = true;
+    smartUpdater?.pause();
+    hostelAutoLogin?.pause();
+    widgetManager?.onSystemSuspend();
+    syncPollTimer();
+  });
   powerMonitor.on("unlock-screen", () => {
     isSystemSuspended = false;
     smartUpdater?.resume();
@@ -862,5 +911,13 @@ app.on("before-quit", () => {
   currentPollIntervalMs = 0;
   widgetManager?.destroy();
   widgetManager = null;
+  if (tray) {
+    try {
+      tray.destroy();
+    } catch {
+      // ignore teardown errors
+    }
+    tray = null;
+  }
   stopBackend();
 });

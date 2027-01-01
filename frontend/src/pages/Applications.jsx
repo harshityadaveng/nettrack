@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpDown, Download, Info, Search, ShieldAlert } from "lucide-react";
 import AppShareChart from "../charts/AppShareChart.jsx";
 import { api } from "../services/api.js";
@@ -8,11 +8,12 @@ import { formatBytes } from "../utils/format.js";
 function formatShortDuration(seconds) {
   const s = Math.max(0, Math.floor(Number(seconds) || 0));
   if (s <= 0) return "—";
+  if (s < 60) return "<1m";
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   if (h > 0 && m > 0) return `${h}h ${m}m`;
   if (h > 0) return `${h}h`;
-  return `${Math.max(1, m)}m`;
+  return `${m}m`;
 }
 
 export default function Applications({ settings }) {
@@ -24,17 +25,21 @@ export default function Applications({ settings }) {
   const [appPayload, setAppPayload] = useState(null);
   const [screenPayload, setScreenPayload] = useState(null);
   const [error, setError] = useState("");
+  const reqSeqRef = useRef(0);
 
   const loadApps = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     try {
       setError("");
       const [appsRes, stRes] = await Promise.all([
         api.appUsage(range),
         api.screenTimeSummary(range).catch(() => null),
       ]);
+      if (seq !== reqSeqRef.current) return;
       setAppPayload(appsRes);
       if (stRes) setScreenPayload(stRes);
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       setError(err.message);
     }
   }, [range]);
@@ -108,7 +113,7 @@ export default function Applications({ settings }) {
       existing.pid = m.last_pid || existing.pid;
       existing.rx_bytes = Number(m.rx_bytes || 0);
       existing.tx_bytes = Number(m.tx_bytes || 0);
-      existing.total_bytes = Math.max(existing.total_bytes, Number(m.total_bytes || 0));
+      existing.total_bytes = Number(m.total_bytes ?? existing.rx_bytes + existing.tx_bytes);
       existing.percent_of_total = m.percent_of_total ?? existing.percent_of_total;
       existing.attribution = "measured";
       byProcess.set(key, existing);

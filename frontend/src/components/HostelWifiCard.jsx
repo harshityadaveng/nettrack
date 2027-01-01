@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Check, KeyRound, Play, Radio, ShieldCheck, Trash2, Wifi } from "lucide-react";
 
 function statusClass(status) {
@@ -70,9 +70,18 @@ export default function HostelWifiCard({
     };
   }, [available, bridge]);
 
+  const noticeTimerRef = useRef(null);
+  useEffect(() => () => {
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+  }, []);
+
   const flashNotice = (msg) => {
     setNotice(msg);
-    setTimeout(() => setNotice(""), 3000);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => {
+      noticeTimerRef.current = null;
+      setNotice("");
+    }, 3000);
   };
 
   const handleUseCurrentWifi = async () => {
@@ -112,8 +121,6 @@ export default function HostelWifiCard({
         payload.password = password;
       }
       const res = await bridge.saveHostelWifiConfig(payload);
-      // Clear write-only password field immediately after sending to main process
-      setPassword("");
       if (res?.state) applyIncomingState(res.state, true);
       if (!res?.ok) {
         setError(res?.error || "Could not save hostel Wi-Fi settings.");
@@ -123,6 +130,7 @@ export default function HostelWifiCard({
     } catch (err) {
       setError(err.message || "Could not save hostel Wi-Fi settings.");
     } finally {
+      setPassword("");
       setSaving(false);
     }
   };

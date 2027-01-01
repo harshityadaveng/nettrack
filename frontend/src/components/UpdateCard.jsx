@@ -16,6 +16,16 @@ function formatCheckTime(iso) {
   });
 }
 
+function isSafeHttpUrl(raw) {
+  if (!raw || typeof raw !== "string") return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 export default function UpdateCard({ unitMode = "decimal" }) {
   const desktopBridge = typeof window !== "undefined" ? window.nettrackDesktop : null;
   const [info, setInfo] = useState(null);
@@ -115,6 +125,8 @@ export default function UpdateCard({ unitMode = "decimal" }) {
       const res = await desktopBridge.rollbackHotUpdate();
       if (res?.status) setSmart(res.status);
       setMessage(res?.ok ? "Rolled back to previous minor update." : res?.error || "Rollback failed.");
+    } catch (err) {
+      setMessage(err?.message || "Rollback failed.");
     } finally {
       setBusy(false);
     }
@@ -168,7 +180,7 @@ export default function UpdateCard({ unitMode = "decimal" }) {
   };
 
   const major = smart?.major;
-  const appVersion = smart?.appVersion || info?.current_version || "1.0.18-beta.4";
+  const appVersion = smart?.appVersion || info?.current_version || "1.0.18-beta.5";
   const hotVersion = smart?.hotUpdateVersion || "1.0.0";
   const STATUS_RANK = {
     idle: 0,
@@ -195,6 +207,7 @@ export default function UpdateCard({ unitMode = "decimal" }) {
   const downloadedBytes = Number(info?.downloaded_bytes || major?.downloadedBytes || 0);
   const totalBytes = Number(info?.total_bytes || major?.totalBytes || major?.assetSize || info?.asset_size || 0);
   const assetSize = Number(major?.assetSize || info?.asset_size || 0);
+  const availableError = status === "available" ? (info?.error || major?.error || null) : null;
   const errorText = status === "error" ? (major?.error || info?.error || null) : null;
   const isDownloading = status === "downloading" || status === "verifying";
   const prefs = smart?.preferences || {
@@ -273,12 +286,17 @@ export default function UpdateCard({ unitMode = "decimal" }) {
               {releaseNotes}
             </p>
           )}
+          {availableError && (
+            <p className="page-subtitle" style={{ margin: 0, fontSize: 12.5, color: "var(--warning, #d97706)" }}>
+              {availableError}
+            </p>
+          )}
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={handleDownload}>
+            <button type="button" className="btn btn-primary" disabled={busy || Boolean(availableError)} onClick={handleDownload}>
               <Download size={14} /> Update Now
             </button>
-            {releaseUrl && (
-              <a className="btn" href={releaseUrl} target="_blank" rel="noreferrer">
+            {isSafeHttpUrl(releaseUrl) && (
+              <a className="btn" href={releaseUrl} target="_blank" rel="noopener noreferrer">
                 View release notes
               </a>
             )}

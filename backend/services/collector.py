@@ -39,6 +39,7 @@ class BackgroundCollector:
         self._lock = threading.RLock()
 
         self.started_at = dt.datetime.now()
+        self._started_mono = time.monotonic()
         self.session_rx = 0
         self.session_tx = 0
         self.peak_rx_bps = 0.0
@@ -50,6 +51,7 @@ class BackgroundCollector:
         self.paused = False
         self.last_updated: dt.datetime | None = None
         self.sparkline: deque[dict[str, Any]] = deque(maxlen=60)
+        self._last_sparkline_ts_ms = 0
         self._last_alert_check = 0.0
 
         # Batched screen time accumulators (preserve fractional seconds across ticks)
@@ -76,11 +78,15 @@ class BackgroundCollector:
         self._thread.start()
         logger.info("NetTrack background collector started.")
 
+    def reconfigure_etw(self, enabled: bool) -> str:
+        return self.apps.reconfigure_etw(enabled)
+
     def stop(self) -> None:
         self._stop_event.set()
         if self._thread:
-            self._thread.join(timeout=3.0)
+            self._thread.join(timeout=5.0)
         self._flush_screen_time(dt.datetime.now(), force=True)
+        self.net.stop()
         self.apps.stop()
         logger.info("NetTrack background collector stopped.")
 
@@ -93,6 +99,11 @@ class BackgroundCollector:
         return tuple(types)
 
     def _run_loop(self) -> None:
+        # start() already ran a priming tick; wait one interval before the next sample
+        settings = self.db.get_settings()
+        initial_interval = max(0.5, float(settings.get("poll_interval_ms", 1000)) / 1000.0)
+        if self._stop_event.wait(initial_interval):
+            return
         while not self._stop_event.is_set():
             settings = self.db.get_settings()
             interval = max(0.5, float(settings.get("poll_interval_ms", 1000)) / 1000.0)
@@ -105,20 +116,23 @@ class BackgroundCollector:
             self._stop_event.wait(max(0.1, interval - elapsed))
 
     def tick_once(self) -> None:
-        now = dt.datetime.now()
         settings = self.db.get_settings()
         allowed = set(self.allowed_types(settings))
         excluded = set(settings.get("excluded_adapters") or [])
 
-        # Always sample so raw baselines advance and resuming never creates a fake spike
-        snap = self.net.sample()
+        # Always sample so raw baselines advance and resuming never creates a fake spike.
+        # Skip outbound internet probes while paused.
+        snap = self.net.sample(check_internet=not self.paused)
+        now = dt.datetime.now()
+        poll_interval_s = max(0.5, float(settings.get("poll_interval_ms", 1000)) / 1000.0)
         st_tick = self.screen_time.sample(
             paused=self.paused,
             enabled=bool(settings.get("screen_time_enabled", True)),
             idle_threshold_seconds=int(settings.get("screen_time_idle_seconds", 180)),
+            poll_interval_seconds=poll_interval_s,
         )
         if self.paused:
-            self.apps.sample_and_collect_deltas()
+            self.apps.discard_deltas()
             self._flush_screen_time(now, force=True)
             with self._lock:
                 self.online = bool(snap["online"])
@@ -183,9 +197,12 @@ class BackgroundCollector:
             self.session_rx += tick_rx
             self.session_tx += tick_tx
             self.last_updated = now
+            ts_ms = max(int(now.timestamp() * 1000), self._last_sparkline_ts_ms + 1)
+            self._last_sparkline_ts_ms = ts_ms
             self.sparkline.append(
                 {
                     "ts": now.strftime("%H:%M:%S"),
+                    "ts_ms": ts_ms,
                     "download_bps": round(rx_speed, 1),
                     "upload_bps": round(tx_speed, 1),
                 }
@@ -331,6 +348,6 @@ class BackgroundCollector:
                     "today_active_seconds": st_today["active_seconds"] + pending_active,
                     "today_idle_seconds": st_today["idle_seconds"] + pending_idle,
                 },
-                "uptime_seconds": int((now - self.started_at).total_seconds()),
+                "uptime_seconds": max(0, int(time.monotonic() - self._started_mono)),
                 "updated_at": (self.last_updated or now).isoformat(timespec="seconds"),
             }

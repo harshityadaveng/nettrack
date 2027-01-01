@@ -155,13 +155,20 @@ function extractMikrotikError(html) {
 
 function parseWindowsSsid(stdout) {
   if (typeof stdout !== "string" || !stdout) return "";
-  for (const line of stdout.split(/\r?\n/)) {
-    const idx = line.indexOf(":");
-    if (idx === -1) continue;
-    const key = line.slice(0, idx).trim().toLowerCase();
-    // Strictly match "ssid", never "bssid"
-    if (key === "ssid") {
-      return line.slice(idx + 1).trim();
+  const blocks = stdout.split(/\r?\n\s*\r?\n/);
+  for (const block of blocks) {
+    let state = "";
+    let ssid = "";
+    for (const line of block.split(/\r?\n/)) {
+      const idx = line.indexOf(":");
+      if (idx === -1) continue;
+      const key = line.slice(0, idx).trim().toLowerCase();
+      const val = line.slice(idx + 1).trim();
+      if (key === "state") state = val.toLowerCase();
+      else if (key === "ssid") ssid = val; // Strictly match "ssid", never "bssid"
+    }
+    if (ssid && (!state || state === "connected")) {
+      return ssid;
     }
   }
   return "";
@@ -330,21 +337,36 @@ function defaultHttpRequest({
 
         if (followRedirects > 0 && [301, 302, 303, 307, 308].includes(statusCode) && location) {
           res.resume();
-          let nextUrl;
+          let nextParsed;
           try {
-            nextUrl = new URL(location, url).toString();
+            nextParsed = new URL(location, url);
           } catch {
             return resolve({ statusCode, headers: res.headers, body: "", location, cookies: setCookies });
+          }
+          // Security (NT-004): never follow cross-origin redirects or HTTPS->HTTP downgrades
+          // so portal credentials, Origin/Referer, and session cookies cannot be exfiltrated.
+          const sameOrigin = nextParsed.origin === parsed.origin;
+          const isDowngrade = parsed.protocol === "https:" && nextParsed.protocol !== "https:";
+          if (!sameOrigin || isDowngrade || !["http:", "https:"].includes(nextParsed.protocol)) {
+            return resolve({
+              statusCode,
+              headers: res.headers,
+              body: "",
+              location,
+              cookies: setCookies,
+              blockedRedirect: true,
+            });
           }
           const nextHeaders = { ...headers };
           if (setCookies.length > 0) {
             nextHeaders.Cookie = setCookies.join("; ");
           }
+          const preserveBody = statusCode === 307 || statusCode === 308;
           return defaultHttpRequest({
-            url: nextUrl,
-            method: statusCode === 307 || statusCode === 308 ? method : "GET",
+            url: nextParsed.toString(),
+            method: preserveBody ? method : "GET",
             headers: nextHeaders,
-            body: statusCode === 307 || statusCode === 308 ? body : null,
+            body: preserveBody ? body : null,
             timeoutMs,
             followRedirects: followRedirects - 1,
           })
@@ -356,9 +378,11 @@ function defaultHttpRequest({
         let total = 0;
         res.on("data", (chunk) => {
           total += chunk.length;
-          if (total <= MAX_RESPONSE_BYTES) {
-            chunks.push(chunk);
+          if (total > MAX_RESPONSE_BYTES) {
+            req.destroy(new Error("Portal response exceeded maximum allowed size."));
+            return;
           }
+          chunks.push(chunk);
         });
         res.on("end", () => {
           resolve({
@@ -653,13 +677,24 @@ function createHostelAutoLogin({
 
       const portalErr = extractMikrotikError(postRes.body);
       if (portalErr) {
+        if (!isManualTest && /radius server is not responding/i.test(portalErr)) {
+          nextDelayMs = recoveryIntervalMs;
+          setStatus("Waiting for Wi-Fi", null);
+          return { ok: false, unreachable: true, error: portalErr };
+        }
         recordFailure(portalErr);
         return { ok: false, error: lastError };
       }
 
+      if (!isManualTest && postRes.statusCode >= 500 && postRes.statusCode < 600) {
+        nextDelayMs = recoveryIntervalMs;
+        setStatus("Waiting for Wi-Fi", null);
+        return { ok: false, unreachable: true, error: `Portal returned HTTP ${postRes.statusCode}; retrying.` };
+      }
+
       // Step 3: Verify internet access is restored
       const postCheck = await checkInternetConnected();
-      const statusPageSeen = /mikrotik hotspot\s*>\s*status|welcome\s/i.test(postRes.body);
+      const statusPageSeen = /mikrotik hotspot\s*>\s*status/i.test(postRes.body);
       if (postCheck.connected || (statusPageSeen && postRes.statusCode >= 200 && postRes.statusCode < 400)) {
         failureCount = 0;
         pausedByFailures = false;
@@ -781,6 +816,9 @@ function createHostelAutoLogin({
       return { ...result, state: getState() };
     } finally {
       inFlight = false;
+      if (persisted.enabled && running && !pausedByFailures) {
+        scheduleNext(nextDelayMs);
+      }
     }
   }
 

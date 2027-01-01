@@ -70,6 +70,13 @@ export default function App() {
       setSettingsSection(options.section);
     }
     setActiveTab(next);
+    if (typeof window !== "undefined" && window.location.hash !== `#${next}`) {
+      try {
+        window.history.replaceState(null, "", `#${next}`);
+      } catch {
+        window.location.hash = next;
+      }
+    }
   }, []);
 
   const [live, setLive] = useState(null);
@@ -111,16 +118,29 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!featureFlags.showSeasonalBanner) return undefined;
     fetchAnnouncement();
     const id = setInterval(fetchAnnouncement, 2 * 60 * 1000);
     return () => clearInterval(id);
-  }, [fetchAnnouncement]);
+  }, [fetchAnnouncement, featureFlags.showSeasonalBanner]);
+
+  const settingsLoadedRef = React.useRef(false);
+  useEffect(() => {
+    settingsLoadedRef.current = Boolean(settings);
+  }, [settings]);
 
   const pollLive = useCallback(async () => {
     try {
       const data = await api.liveUsage();
       setLive(data);
       setBackendError("");
+      if (!settingsLoadedRef.current) {
+        api.getSettings()
+          .then((s) => {
+            if (s) setSettings(s);
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       setBackendError(err.message);
     }
@@ -266,12 +286,14 @@ export default function App() {
             live={live}
             settings={settings}
             onSettingsUpdated={setSettings}
+            onLiveUpdated={setLive}
           />
         )}
         {activeTab === "settings" && (
           <Settings
             settings={settings}
             onSettingsUpdated={setSettings}
+            onLiveUpdated={setLive}
             initialSection={settingsSection}
             onSectionChange={setSettingsSection}
           />

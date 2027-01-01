@@ -96,6 +96,10 @@ function createStartupManager({
     let result = false;
 
     if (platform === "win32") {
+      if (next && app?.isPackaged === false) {
+        onChanged?.(false);
+        return false;
+      }
       if (next) {
         const command = buildWindowsCommand(execPath);
         try {
