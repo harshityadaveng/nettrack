@@ -72,6 +72,16 @@ class NetTrackDatabase:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self.recovered_from_corruption = False
+        self.corruption_backup_path: str | None = None
+        try:
+            self._open_and_init()
+        except sqlite3.DatabaseError:
+            self._quarantine_corrupt_db()
+            self._open_and_init()
+            self.recovered_from_corruption = True
+
+    def _open_and_init(self) -> None:
         self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=10.0)
         self.conn.row_factory = sqlite3.Row
         with self.lock:
@@ -79,6 +89,22 @@ class NetTrackDatabase:
             self.conn.execute("PRAGMA synchronous=NORMAL;")
             self.conn.execute("PRAGMA foreign_keys=ON;")
         self._init_schema()
+
+    def _quarantine_corrupt_db(self) -> None:
+        try:
+            if hasattr(self, "conn"):
+                self.conn.close()
+        except Exception:
+            pass
+        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = self.db_path.with_name(f"{self.db_path.name}.corrupt.{stamp}.bak")
+        if self.db_path.exists():
+            self.db_path.replace(backup)
+            self.corruption_backup_path = str(backup)
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{self.db_path}{suffix}")
+            if sidecar.exists():
+                sidecar.unlink(missing_ok=True)
 
     def close(self) -> None:
         with self.lock:

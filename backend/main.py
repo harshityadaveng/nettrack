@@ -589,8 +589,15 @@ def stream_speedtest(
     opts = _resolve_speedtest_options(settings, server_id=server_id, duration_mode=duration_mode, repeats=repeats)
 
     def event_gen():
-        for ev in speedtest_manager.run_stream(exclude_server_id=exclude_server_id, **opts):
-            yield f"data: {json.dumps(ev)}\n\n"
+        completed = False
+        try:
+            for ev in speedtest_manager.run_stream(exclude_server_id=exclude_server_id, **opts):
+                if ev.get("phase") in ("done", "complete", "cancelled", "error"):
+                    completed = True
+                yield f"data: {json.dumps(ev)}\n\n"
+        finally:
+            if not completed:
+                speedtest_manager.cancel_active()
 
     return StreamingResponse(
         event_gen(),
@@ -607,6 +614,7 @@ def stream_speedtest(
 def export_csv(
     scope: Literal["usage", "apps", "screentime"] = Query(default="usage"),
     days: int = Query(default=30, ge=1, le=365),
+    include_excluded: bool = Query(default=False, description="Include excluded/filtered adapters in usage CSV"),
 ) -> Response:
     today = dt.date.today()
     start = today - dt.timedelta(days=days - 1)
@@ -620,6 +628,11 @@ def export_csv(
         filename = f"nettrack-screentime-{today.isoformat()}.csv"
     else:
         rows = db.export_rows(f"{start.isoformat()} 00:00", f"{today.isoformat()} 23:59")
+        if not include_excluded:
+            settings = db.get_settings()
+            allowed = set(collector.allowed_types(settings))
+            excluded = set(settings.get("excluded_adapters") or [])
+            rows = [r for r in rows if r.get("adapter_type") in allowed and r.get("adapter_name") not in excluded]
         csv_text = build_usage_csv(rows)
         filename = f"nettrack-usage-{today.isoformat()}.csv"
     return Response(
