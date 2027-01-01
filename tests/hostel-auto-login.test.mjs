@@ -607,6 +607,73 @@ async function runTests() {
     }
   });
 
+  // 8. NT-042: multi-adapter parseWindowsSsid ignores disconnected adapter; HTTP 503 does not trigger lockout; generic Welcome does not report Connected
+  {
+    const multiOut = [
+      "Name                   : Wi-Fi",
+      "State                  : disconnected",
+      "SSID                   : OLD_WIFI",
+      "",
+      "Name                   : Wi-Fi 2",
+      "State                  : connected",
+      "SSID                   : BOYS HOSTEL 3",
+      "BSSID                  : aa:bb:cc:dd:ee:ff",
+    ].join("\r\n");
+    assert.equal(parseWindowsSsid(multiOut), "BOYS HOSTEL 3");
+
+    await withTempDir(async (dir) => {
+      let mode = "welcome-fail";
+      const srv = await startServer((req, res) => {
+        if (req.url === "/connecttest.txt") {
+          res.writeHead(302, { Location: `${srv.baseUrl}/login` });
+          res.end();
+          return;
+        }
+        if (req.url === "/login" && req.method === "GET") {
+          res.writeHead(200);
+          res.end('<form name="sendin" method="post"></form>');
+          return;
+        }
+        if (req.url === "/login" && req.method === "POST") {
+          if (mode === "welcome-fail") {
+            res.writeHead(200);
+            res.end("<html><body>Welcome to portal — auth pending</body></html>");
+          } else {
+            res.writeHead(503);
+            res.end("Service Unavailable");
+          }
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      try {
+        const svc = createHostelAutoLogin({
+          dataDir: dir,
+          safeStorage: createMockSafeStorage(true),
+          ssid: "BOYS HOSTEL 3",
+          loginUrl: `${srv.baseUrl}/login`,
+          connectivityUrl: `${srv.baseUrl}/connecttest.txt`,
+          readCurrentSsid: async () => "BOYS HOSTEL 3",
+        });
+        svc.saveConfig({ enabled: true, username: "u", password: "p" });
+        const welcomeRes = await svc.testLoginNow();
+        assert.equal(welcomeRes.ok, false, "generic 'Welcome ' text must not be treated as Connected");
+
+        mode = "http-503";
+        svc.saveConfig({ enabled: true, username: "u2", password: "p2" });
+        for (let i = 0; i < 4; i++) {
+          await svc.runCheckCycle();
+        }
+        assert.equal(svc.getState().failureCount, 0, "HTTP 503 during router boot must not increment lockout counter");
+        assert.equal(svc.getState().pausedByFailures, false);
+        svc.stop();
+      } finally {
+        await closeServer(srv.server);
+      }
+    });
+  }
+
   console.log("ALL HOSTEL WI-FI AUTO-LOGIN TESTS PASSED!");
 }
 
