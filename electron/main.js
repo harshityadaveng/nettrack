@@ -769,6 +769,9 @@ app.whenReady().then(async () => {
     },
   });
 
+  // Start recovery right away (after reboot too); do not wait for the backend or window.
+  hostelAutoLogin.start();
+
   // Update docked taskbar widget colors immediately when Windows light/dark mode changes
   nativeTheme.on("updated", () => {
     widgetManager?.onSystemThemeChange?.();
@@ -840,7 +843,6 @@ app.whenReady().then(async () => {
   syncPollTimer();
   // Background update check starts 12s after launch so local app & monitoring start instantaneously
   smartUpdater.start();
-  hostelAutoLogin.start();
 });
 
 app.on("window-all-closed", (event) => {

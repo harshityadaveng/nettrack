@@ -328,6 +328,12 @@ function defaultHttpRequest({
           ? res.headers["set-cookie"].map((c) => c.split(";")[0]).filter(Boolean)
           : [];
 
+        const jar = new Map();
+        for (const c of [...String(headers.Cookie || "").split("; "), ...setCookies]) {
+          if (c) jar.set(c.split("=")[0], c);
+        }
+        const allCookies = [...jar.values()];
+
         if (followRedirects > 0 && [301, 302, 303, 307, 308].includes(statusCode) && location) {
           res.resume();
           let nextUrl;
@@ -337,9 +343,15 @@ function defaultHttpRequest({
             return resolve({ statusCode, headers: res.headers, body: "", location, cookies: setCookies });
           }
           const nextHeaders = { ...headers };
-          if (setCookies.length > 0) {
-            nextHeaders.Cookie = setCookies.join("; ");
+          const keep = statusCode === 307 || statusCode === 308;
+          const sameHost = new URL(nextUrl).hostname === parsed.hostname;
+          // Never forward the login body or session cookies to a different host.
+          if (!sameHost && keep && body != null) {
+            return resolve({ statusCode, headers: res.headers, body: "", location, cookies: allCookies });
           }
+          if (!keep) delete nextHeaders["Content-Type"];
+          if (sameHost && allCookies.length) nextHeaders.Cookie = allCookies.join("; ");
+          else delete nextHeaders.Cookie;
           return defaultHttpRequest({
             url: nextUrl,
             method: statusCode === 307 || statusCode === 308 ? method : "GET",
@@ -360,13 +372,16 @@ function defaultHttpRequest({
             chunks.push(chunk);
           }
         });
+        res.on("error", reject);
+        res.on("aborted", () => reject(Object.assign(new Error("Connection reset."), { code: "ECONNRESET" })));
         res.on("end", () => {
           resolve({
             statusCode,
             headers: res.headers,
             body: Buffer.concat(chunks).toString("utf8"),
             location,
-            cookies: setCookies,
+            cookies: allCookies,
+            truncated: total > MAX_RESPONSE_BYTES,
           });
         });
       }
@@ -410,6 +425,8 @@ function createHostelAutoLogin({
   httpRequest = defaultHttpRequest,
   onStateChange = null,
   onNotify = null,
+  log = null,
+  random = Math.random,
 }) {
   const configPath = path.join(dataDir, CONFIG_FILENAME);
 
@@ -430,6 +447,39 @@ function createHostelAutoLogin({
   let pausedByFailures = false;
   let captchaDetected = false;
   let currentSsid = "";
+  let recoveryState = "DISCONNECTED";
+  let attempt = 0;
+  let lastLogKey = "";
+
+  function backoffMs() {
+    const base = Math.min(5000, recoveryIntervalMs);
+    const delay = Math.min(60000, base * 2 ** Math.min(attempt++, 6));
+    return Math.round(delay * (0.85 + random() * 0.15));
+  }
+
+  // Diagnostics: fixed fields only, never credentials, cookies or response bodies.
+  function phase(state, info = {}) {
+    recoveryState = state;
+    const key = JSON.stringify([state, currentSsid, info]);
+    if (key === lastLogKey) return;
+    lastLogKey = key;
+    const entry = { time: new Date().toISOString(), state, ssid: currentSsid, ...info };
+    try {
+      if (log) return log(entry);
+      const file = path.join(dataDir, "hostel-recovery.log");
+      if (fs.existsSync(file) && fs.statSync(file).size > 512 * 1024) fs.renameSync(file, `${file}.1`);
+      fs.appendFileSync(file, `${JSON.stringify(entry)}\n`);
+    } catch {
+      // logging must never break recovery
+    }
+  }
+
+  // Network/portal trouble: retry forever with backoff, never count toward the password lockout.
+  function temporaryError(msg, category) {
+    setStatus("Failed", msg);
+    phase("TEMPORARY_ERROR", { category });
+    return { ok: false, temporary: true, error: msg };
+  }
 
   function isEncryptionAvailable() {
     try {
@@ -499,6 +549,7 @@ function createHostelAutoLogin({
       pausedByFailures,
       captchaDetected,
       currentSsid,
+      recoveryState,
     };
   }
 
@@ -566,6 +617,7 @@ function createHostelAutoLogin({
     }
 
     setStatus("Logging in", null);
+    phase("AUTHENTICATING");
     captchaDetected = false;
 
     try {
@@ -653,14 +705,16 @@ function createHostelAutoLogin({
 
       const portalErr = extractMikrotikError(postRes.body);
       if (portalErr) {
+        if (/RADIUS|simultaneous/i.test(portalErr)) return temporaryError(portalErr, "portal_busy");
+        phase("AUTHENTICATION_ERROR", { category: "rejected" });
         recordFailure(portalErr);
         return { ok: false, error: lastError };
       }
 
       // Step 3: Verify internet access is restored
+      phase("VERIFYING_LOGIN");
       const postCheck = await checkInternetConnected();
-      const statusPageSeen = /mikrotik hotspot\s*>\s*status|welcome\s/i.test(postRes.body);
-      if (postCheck.connected || (statusPageSeen && postRes.statusCode >= 200 && postRes.statusCode < 400)) {
+      if (postCheck.connected) {
         failureCount = 0;
         pausedByFailures = false;
         lastLoginAt = new Date().toISOString();
@@ -670,29 +724,30 @@ function createHostelAutoLogin({
         return { ok: true, usedChap: Boolean(chap), lastLoginAt };
       }
 
-      recordFailure("Portal did not restore internet access. Check your username/password.");
-      return { ok: false, error: lastError };
+      return temporaryError("Portal accepted the request but internet is not back yet. Retrying.", "no_internet_after_login");
     } catch (err) {
       if (isTlsCertError(err)) {
         const msg = `Certificate verification failed (${err.code || "TLS error"}). NetTrack keeps certificate checks enabled for security.`;
-        recordFailure(msg);
-        return { ok: false, certificateError: true, error: lastError };
+        temporaryError(msg, "tls");
+        return { ok: false, certificateError: true, error: msg };
       }
       if (!isManualTest && isUnreachableError(err)) {
-        // Router/portal may still be booting after a power cut — retry softly without locking out the password!
-        nextDelayMs = recoveryIntervalMs;
         setStatus("Waiting for Wi-Fi", null);
+        phase("TEMPORARY_ERROR", { category: err.code || "timeout" });
         return { ok: false, unreachable: true, error: "Portal unreachable yet; waiting for router." };
       }
-      recordFailure(`Could not reach portal: ${err.message || "Network error"}`);
-      return { ok: false, error: lastError };
+      return temporaryError(`Could not reach portal: ${err.message || "Network error"}`, err.code || "network");
     } finally {
       password = null;
     }
   }
 
   async function runCheckCycle() {
-    if (!persisted.enabled || suspended || inFlight || pausedByFailures) {
+    if (inFlight) {
+      scheduleNext(recoveryIntervalMs); // keep the loop alive if a manual test is running
+      return getState();
+    }
+    if (!persisted.enabled || suspended || pausedByFailures) {
       return getState();
     }
     inFlight = true;
@@ -701,7 +756,9 @@ function createHostelAutoLogin({
       const conn = await checkInternetConnected();
       if (conn.connected) {
         failureCount = 0;
+        attempt = 0;
         nextDelayMs = checkIntervalMs;
+        phase("CONNECTED", { internet: true });
         if (status !== "Connected" || lastError !== null) {
           setStatus("Connected", null);
         } else {
@@ -716,14 +773,16 @@ function createHostelAutoLogin({
       if (!currentSsid) {
         // Disconnected from Wi-Fi (e.g., power cut / router off): switch to fast 10s scan
         // and reconnect via saved Windows profile as soon as a configured hostel SSID appears.
-        nextDelayMs = recoveryIntervalMs;
+        nextDelayMs = backoffMs();
         setStatus("Waiting for Wi-Fi", null);
+        phase("DISCONNECTED", { internet: false });
         if (allowedSsids.length > 0 && Date.now() - lastConnectAttemptAt >= connectRetryThrottleMs) {
           const available = await scanAvailableSsids();
           const matchedSsid = allowedSsids.find((s) => available.includes(s));
           if (matchedSsid) {
             lastConnectAttemptAt = Date.now();
-            await connectToSsid(matchedSsid);
+            const accepted = await connectToSsid(matchedSsid);
+            phase("CONNECTING_WIFI", { target: matchedSsid, accepted: Boolean(accepted) });
           }
         }
         return getState();
@@ -742,10 +801,14 @@ function createHostelAutoLogin({
         return getState();
       }
 
-      nextDelayMs = recoveryIntervalMs;
+      phase("PORTAL_DETECTED", { internet: false });
       const loginRes = await performPortalLogin({ isManualTest: false });
       if (loginRes?.ok) {
+        attempt = 0;
         nextDelayMs = checkIntervalMs;
+        phase("CONNECTED", { auth: "success" });
+      } else {
+        nextDelayMs = backoffMs();
       }
       return getState();
     } finally {
@@ -781,6 +844,7 @@ function createHostelAutoLogin({
       return { ...result, state: getState() };
     } finally {
       inFlight = false;
+      scheduleNext(nextDelayMs);
     }
   }
 
@@ -851,6 +915,8 @@ function createHostelAutoLogin({
     savePersisted();
 
     if (configChanged || nextEnabled) {
+      attempt = 0;
+      lastConnectAttemptAt = 0;
       failureCount = 0;
       pausedByFailures = false;
       captchaDetected = false;
@@ -925,6 +991,8 @@ function createHostelAutoLogin({
 
   function resume() {
     suspended = false;
+    attempt = 0;
+    lastConnectAttemptAt = 0;
     if (persisted.enabled) {
       start();
     }
