@@ -51,7 +51,7 @@ jobs:
           }
           if ($env:IS_TAG_RELEASE -eq 'true') {
             $tagVer = "${{ github.ref_name }}" -replace '^v', ''
-            if ($tagVer -ne $pkg) {
+            if ($tagVer -ne $pkg -and -not $tagVer.StartsWith("$pkg-")) {
               throw "Tag version ($tagVer) does not match package.json ($pkg)"
             }
           }
@@ -123,7 +123,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "v$env:APP_VERSION"
+          $tag = if ($env:IS_TAG_RELEASE -eq 'true') { "${{ github.ref_name }}" } else { "v$env:APP_VERSION" }
           $extraArgs = @()
           if ($env:IS_PRERELEASE -eq 'true') {
             $extraArgs += "--prerelease"
